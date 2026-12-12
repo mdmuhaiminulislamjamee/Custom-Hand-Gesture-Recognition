@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Standalone twelve-command real-time gesture recognition with ONNX
+Standalone real-time gesture recognition with ONNX and HaGRID poses
 Runs directly in an OpenCV window on your PC without starting the web server.
 
 Usage:
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import os
 import sys
 import threading
@@ -40,7 +41,15 @@ except ModuleNotFoundError:
 import cv2
 import numpy as np
 
-from backend.config import load_runtime_config
+from backend.config import EXTRA_GESTURE_ACTIONS, GESTURE_TO_ACTION, load_runtime_config
+from backend.data_collection import (
+    BURST_FRAME_COUNT,
+    CollectionBurst,
+    CollectionStore,
+    EXTENSION_INSTRUCTIONS,
+    EXTENSION_VIEWS,
+    identifier,
+)
 from backend.model_runtime import InferenceEngine, RuntimeSession
 from backend.ncm_camera import NcmCameraClient, NcmCameraConfig
 from backend.storage import FeedbackRecord, FeedbackStore
@@ -144,7 +153,7 @@ def _scheduler_result(
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Live twelve-command ONNX gesture recognition"
+        description="Live eighteen-command gesture recognition"
     )
     parser.add_argument(
         "--source",
@@ -164,7 +173,19 @@ def main() -> None:
         default="responsive",
         help="Controller timing profile (default: responsive)",
     )
+    parser.add_argument(
+        "--collect-extension",
+        metavar="PARTICIPANT_ID",
+        help="Collect reviewed photos for the six new gestures under this participant ID.",
+    )
     args = parser.parse_args()
+    extension = None
+    if args.collect_extension is not None:
+        try:
+            participant = identifier(args.collect_extension, "Participant ID")
+            extension = ExtensionCapture(CollectionStore(extension=True), participant, args.source)
+        except ValueError as error:
+            parser.error(str(error))
 
     print("Loading models and runtime configuration...")
     config = load_runtime_config()
@@ -173,8 +194,8 @@ def main() -> None:
     engine = InferenceEngine(config)
     session = RuntimeSession(config)
 
-    print(f"Commands ({len(config.gesture_to_action)}):")
-    for gesture, action in config.gesture_to_action.items():
+    print(f"Commands ({len(config.command_actions)}):")
+    for gesture, action in config.command_actions.items():
         print(f"  {gesture:<12} -> {action}")
     print("Stop inverted: Return to main position, only within image XY -145 to -35 degrees (up +/-55 degrees).")
     print("Open Palm accepts image XY -160 to -20 degrees (up +/-70 degrees); outside it is no_gesture.")
@@ -198,19 +219,32 @@ def main() -> None:
 
     print("Models loaded successfully!")
     print("----------------------------------------------------------------------")
-    print(" LIVE GESTURE TRAINING RECORDER CONTROLS:")
-    print("   [SPACE] / [c] : Save 1 sample of active recording gesture")
-    print("   [b]           : Start 30-frame BURST of active gesture (tilt/rotate hand)")
-    print("   [TAB] / [g]   : Cycle to the NEXT gesture in the taxonomy")
-    print("   [0] - [9]     : Quick-jump to target gesture:")
-    print("                   0: no_gesture    1: fist         2: open_palm")
-    print("                   3: peace         4: like         5: thumb_down")
-    print("                   6: ok            7: rock         8: stop_inverted")
-    print("                   9 / [: left      ] / o: right    - / u: up    = / d: down")
+    print("   [SPACE] / [c] : Save 1 photo of the selected gesture")
+    print("   [TAB] / [g]   : Cycle to the next target")
+    if extension is not None:
+        print(f"   Collecting six new gestures for {extension.participant_id} in {extension.store.root}")
+        for _, _, _, action, hint in EXTENSION_TARGETS:
+            print(f"   [{hint}]           : {action}")
+        print("   [v]           : Change palm side / back of hand")
+        print("   [j]           : Change left / right hand")
+        print("   [t]           : Change fingers toward / away from camera")
+        print("   [b]           : Start a 30-frame burst in the selected pose. Press again to cancel capture.")
+    else:
+        print("   [b]           : Start 30-frame BURST of active gesture (tilt/rotate hand)")
+        print("   [0] - [9]     : Quick-jump to target gesture:")
+        print("                   0: no_gesture    1: fist         2: open_palm")
+        print("                   3: peace         4: like         5: thumb_down")
+        print("                   6: ok            7: rock         8: stop_inverted")
+        print("                   9 / [: left      ] / o: right    - / u: up    = / d: down")
     print("   [h]           : Toggle on-screen cheatsheet & gesture menu")
     print("   [r]           : Reset hand selection")
     print("   [q] / [ESC]   : Exit live camera")
     print("----------------------------------------------------------------------\n")
+    recorder = LiveFeedbackRecorder(config, extension=extension)
+    window_controls = "(SPACE: 1x, b: burst 30, TAB: select, h: help, q: exit)"
+    if extension is not None:
+        recorder.announce_target()
+        window_controls = "(SPACE: save, B: burst 30, TAB: select, H: help)"
 
     if args.source == "ncm":
         print("Connecting to USB-NCM camera at 192.168.50.2:5000...")
@@ -218,8 +252,7 @@ def main() -> None:
         client = NcmCameraClient(ncm_config)
         client.start()
         
-        recorder = LiveFeedbackRecorder(config)
-        window_title = f"{profile_title} ONNX Gesture Recognition - USB-NCM (SPACE: 1x, b: burst 30, TAB: select, h: help, q: exit)"
+        window_title = f"{profile_title} ONNX Gesture Recognition - USB-NCM {window_controls}"
         cv2.namedWindow(window_title, cv2.WINDOW_NORMAL)
         cv2.resizeWindow(window_title, 960, 720)
 
@@ -241,6 +274,8 @@ def main() -> None:
                     last_frame_id, timeout_seconds=0.05
                 )
                 if jpeg_bytes is None or frame_id == last_frame_id:
+                    if extension is not None:
+                        recorder.poll_extension_burst()
                     # Check connection status
                     status = client.status()
                     if not status.get("connected"):
@@ -276,6 +311,8 @@ def main() -> None:
                         source_frame_id=frame_id,
                         replaced_frames=replaced_frames,
                     )
+                    if extension is not None:
+                        extension.observe(jpeg_bytes)
                     if recorder.is_burst_active:
                         recorder.step_burst(result, raw_frame)
                     _draw_overlay(frame, result)
@@ -294,6 +331,7 @@ def main() -> None:
             client.stop()
             cv2.destroyAllWindows()
             engine.close()
+            recorder.close()
 
     else:
         print(f"Opening PC Webcam (Index {args.webcam_id})...")
@@ -309,8 +347,7 @@ def main() -> None:
         print(f"Webcam capture: {int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))} x "
               f"{int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))}")
 
-        recorder = LiveFeedbackRecorder(config)
-        window_title = f"{profile_title} ONNX Gesture Recognition - PC Webcam (SPACE: 1x, b: burst 30, TAB: select, h: help, q: exit)"
+        window_title = f"{profile_title} ONNX Gesture Recognition - PC Webcam {window_controls}"
         cv2.namedWindow(window_title, cv2.WINDOW_NORMAL)
         cv2.resizeWindow(window_title, 960, 720)
 
@@ -352,6 +389,8 @@ def main() -> None:
                     source_frame_id=frame_id,
                     replaced_frames=replaced_frames,
                 )
+                if extension is not None:
+                    extension.observe()
                 if recorder.is_burst_active:
                     recorder.step_burst(result, raw_frame)
                 _draw_overlay(frame, result)
@@ -364,30 +403,104 @@ def main() -> None:
             source.stop()
             cv2.destroyAllWindows()
             engine.close()
+            recorder.close()
 
 
 RECORDABLE_GESTURES: list[tuple[tuple[int, ...], str, str, str, str]] = [
     # (key_codes, label, display_name, action_name, key_hint)
     ((ord("0"), ord("n")), "no_gesture", "NO GESTURE", "Hard Negative / Rejection", "0 / N"),
-    ((ord("1"), ord("f")), "fist", "FIST", "Mute", "1 / F"),
-    ((ord("2"), ord("p")), "open_palm", "OPEN PALM", "Play / Pause", "2 / P"),
-    ((ord("3"), ord("v")), "peace", "PEACE", "Volume Up", "3 / V"),
-    ((ord("4"), ord("l")), "like", "LIKE", "Thumbs Up", "4 / L"),
-    ((ord("5"), ord("t")), "thumb_down", "THUMB DOWN", "Thumbs Down", "5 / T"),
-    ((ord("6"), ord("k")), "ok", "OK SIGN", "OK / Confirm", "6 / K"),
-    ((ord("7"),), "rock", "ROCK", "Horns / Rock", "7"),
-    ((ord("8"), ord("s")), "stop_inverted", "STOP INVERTED", "Return to Main", "8 / S"),
-    ((ord("9"), ord("[")), "left", "LEFT", "Seek Backward", "9 / ["),
-    ((ord("]"), ord("o")), "right", "RIGHT", "Seek Forward", "] / O"),
-    ((ord("-"), ord("u")), "up", "UP", "Volume Up Alt", "- / U"),
-    ((ord("="), ord("d")), "down", "DOWN", "Volume Down Alt", "= / D"),
+    ((ord("1"), ord("f")), "fist", "FIST", GESTURE_TO_ACTION["fist"], "1 / F"),
+    ((ord("2"), ord("p")), "open_palm", "OPEN PALM", GESTURE_TO_ACTION["open_palm"], "2 / P"),
+    ((ord("3"), ord("v")), "peace", "PEACE", GESTURE_TO_ACTION["peace"], "3 / V"),
+    ((ord("4"), ord("l")), "like", "LIKE", GESTURE_TO_ACTION["like"], "4 / L"),
+    ((ord("5"), ord("t")), "thumb_down", "THUMB DOWN", GESTURE_TO_ACTION["thumb_down"], "5 / T"),
+    ((ord("6"), ord("k")), "ok", "OK SIGN", GESTURE_TO_ACTION["ok"], "6 / K"),
+    ((ord("7"),), "rock", "ROCK", GESTURE_TO_ACTION["rock"], "7"),
+    ((ord("8"), ord("s")), "stop_inverted", "STOP INVERTED", GESTURE_TO_ACTION["stop_inverted"], "8 / S"),
+    ((ord("9"), ord("[")), "left", "LEFT", GESTURE_TO_ACTION["left"], "9 / ["),
+    ((ord("]"), ord("o")), "right", "RIGHT", GESTURE_TO_ACTION["right"], "] / O"),
+    ((ord("-"), ord("u")), "up", "UP", GESTURE_TO_ACTION["up"], "- / U"),
+    ((ord("="), ord("d")), "down", "DOWN", GESTURE_TO_ACTION["down"], "= / D"),
+]
+EXTENSION_TARGETS = [
+    ((ord(str(key)),), label, action.upper(), action, str(key))
+    for key, (label, action) in enumerate(EXTRA_GESTURE_ACTIONS.items(), start=1)
 ]
 
 
+class ExtensionCapture:
+    def __init__(self, store: CollectionStore, participant_id: str, source: str):
+        self.store = store
+        self.participant_id = participant_id
+        self.source = source
+        self.session_id = f"live-{time.time_ns()}"
+        self.views = tuple(EXTENSION_VIEWS)
+        self.view_index = 0
+        self.handedness = "right"
+        self.finger_orientation = "toward_camera"
+        self.latest_jpeg: bytes | None = None
+        self.latest_at = 0.0
+        self.participant_added = False
+
+    @property
+    def view(self) -> str:
+        return self.views[self.view_index]
+
+    def describe_conditions(self) -> str:
+        angle = self.finger_orientation.removesuffix("_camera")
+        return f"{self.view.replace('_', ' ')} | {self.handedness} hand | tips {angle} camera"
+
+    def adjust_condition(self, key: int) -> None:
+        if key == ord("v"):
+            self.view_index = (self.view_index + 1) % len(self.views)
+        elif key == ord("j"):
+            self.handedness = "left" if self.handedness == "right" else "right"
+        elif key == ord("t"):
+            self.finger_orientation = "away_from_camera" if self.finger_orientation == "toward_camera" else "toward_camera"
+
+    def observe(self, jpeg: bytes | None = None) -> None:
+        self.latest_jpeg = jpeg
+        self.latest_at = time.monotonic()
+
+    def frame_jpeg(self, frame: np.ndarray) -> bytes:
+        if time.monotonic() - self.latest_at > 2.0:
+            raise ValueError("Wait for a fresh camera frame.")
+        if self.latest_jpeg is not None:
+            return self.latest_jpeg
+        encoded, buffer = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+        if not encoded:
+            raise ValueError("Could not encode the camera frame.")
+        return buffer.tobytes()
+
+    def settings(self, label: str) -> dict:
+        return dict(participant_id=self.participant_id, session_id=self.session_id,
+                    step_id=f"{label}/{self.view}", handedness=self.handedness,
+                    finger_orientation=self.finger_orientation)
+
+    def _prepare_participant(self):
+        if not self.participant_added:
+            self.store.add_participant(self.participant_id)
+            self.participant_added = True
+
+    def save(self, label: str, result: dict[str, Any], frame: np.ndarray) -> dict:
+        jpeg = self.frame_jpeg(frame)
+        self._prepare_participant()
+        frame_id = result["frame_scheduler"]["source_frame_id"]
+        snapshot = self.store.freeze_bytes(frame_id, jpeg, result, source=self.source)
+        return self.store.save(token=snapshot["token"], **self.settings(label))
+
+    def save_burst(self, burst: CollectionBurst, settings: dict) -> dict:
+        self._prepare_participant()
+        target = self.store.sample_target(**settings)
+        return self.store.save_burst(burst, target)
+
+
 class LiveFeedbackRecorder:
-    def __init__(self, config):
+    def __init__(self, config, *, extension: ExtensionCapture | None = None):
         self.config = config
-        self.store = FeedbackStore(config)
+        self.extension = extension
+        self.store = FeedbackStore(config) if extension is None else None
+        self.targets = RECORDABLE_GESTURES if extension is None else EXTENSION_TARGETS
         self.status_message: str = ""
         self.status_until: float = 0.0
         self.status_color: tuple[int, int, int] = (0, 255, 255)
@@ -395,49 +508,62 @@ class LiveFeedbackRecorder:
         self.burst_count: int = 0
         self.burst_label: str = "no_gesture"
         self._last_saved_time: float = 0.0
+        self._extension_burst: tuple[CollectionBurst, dict] | None = None
+        self._burst_writer = ThreadPoolExecutor(max_workers=1) if extension is not None else None
+        self._burst_save = None
         self.target_idx: int = 0
         self.show_help: bool = False
 
     @property
     def target_gesture(self) -> str:
-        return RECORDABLE_GESTURES[self.target_idx][1]
+        return self.targets[self.target_idx][1]
 
     @property
     def is_burst_active(self) -> bool:
+        if self.extension is not None:
+            return self._extension_burst is not None
         return self.burst_count < self.burst_target
 
+    def close(self):
+        if self._burst_writer is not None:
+            self._extension_burst = None
+            self._burst_writer.shutdown()
+            self.poll_extension_burst()
+
     def get_target_info(self) -> tuple[tuple[int, ...], str, str, str, str]:
-        return RECORDABLE_GESTURES[self.target_idx]
+        return self.targets[self.target_idx]
 
     def get_gesture_display(self, label: str) -> str:
-        for item in RECORDABLE_GESTURES:
+        for item in self.targets:
             if item[1] == label:
                 return item[2]
         return label.upper()
 
     def set_target(self, label: str, announce: bool = True):
-        for idx, item in enumerate(RECORDABLE_GESTURES):
+        for idx, item in enumerate(self.targets):
             if item[1] == label:
                 self.target_idx = idx
-                info = RECORDABLE_GESTURES[idx]
                 if announce:
-                    self.set_message(
-                        f"TARGET SET: {info[2]} ({info[3]}) - [SPACE: Log 1x | B: Burst 30]",
-                        duration=2.5,
-                        color=(0, 255, 255),
-                    )
-                    print(f"\n[FEEDBACK TARGET] Active gesture set to: '{info[1]}' ({info[2]} - {info[3]})")
+                    self.announce_target()
                 return
 
     def next_target(self, step: int = 1):
-        self.target_idx = (self.target_idx + step) % len(RECORDABLE_GESTURES)
-        info = RECORDABLE_GESTURES[self.target_idx]
+        self.target_idx = (self.target_idx + step) % len(self.targets)
+        self.announce_target()
+
+    def announce_target(self):
+        _, label, display, action, _ = self.get_target_info()
+        if self.extension is not None:
+            self.set_message(f"CAPTURE {display}", duration=2.5)
+            print(f"\n[COLLECTION] {action} | {self.extension.describe_conditions()}")
+            print(EXTENSION_INSTRUCTIONS[label])
+            return
         self.set_message(
-            f"TARGET SET: {info[2]} ({info[3]}) - [SPACE: Log 1x | B: Burst 30]",
+            f"TARGET SET: {display} ({action}) - [SPACE: Log 1x | B: Burst 30]",
             duration=2.5,
             color=(0, 255, 255),
         )
-        print(f"\n[FEEDBACK TARGET] Active gesture set to: '{info[1]}' ({info[2]} - {info[3]})")
+        print(f"\n[FEEDBACK TARGET] Active gesture set to: '{label}' ({display} - {action})")
 
     def record_single(
         self,
@@ -452,6 +578,16 @@ class LiveFeedbackRecorder:
         if result is None or clean_frame is None:
             self.set_message("No frame available to record", duration=2.0, color=(0, 0, 255))
             return False
+        if self.extension is not None:
+            try:
+                saved = self.extension.save(actual_label, result, clean_frame)
+            except (OSError, ValueError, cv2.error) as error:
+                self.set_message(str(error), duration=4.0, color=(0, 0, 255))
+                print(f"\n[COLLECTION] {error}")
+                return False
+            self.set_message(f"SAVED {self.get_gesture_display(actual_label)}", color=(50, 240, 120))
+            print(f"\n[COLLECTION] Saved {saved['image_path']}")
+            return True
         landmarks = result.get("landmarks")
         if not landmarks or len(landmarks) != 21:
             self.set_message("No hand detected! Position hand in frame.", duration=2.0, color=(0, 0, 255))
@@ -497,9 +633,22 @@ class LiveFeedbackRecorder:
         print(f"\n[FEEDBACK] Logged sample ({actual_label}): ID={fid}, Predicted={raw_pred}, Conf={record.confidence:.2f}")
         return True
 
-    def start_burst(self, target: int = 30, actual_label: str | None = None):
+    def start_burst(self, target: int = BURST_FRAME_COUNT, actual_label: str | None = None):
         if actual_label is None:
             actual_label = self.target_gesture
+        if self.extension is not None:
+            if self._extension_burst is not None:
+                self._extension_burst = None
+                self.set_message("Burst cancelled.")
+                return
+            if self._burst_save is not None:
+                self.set_message("Saving the previous burst...")
+                return
+            self._extension_burst = (CollectionBurst(self.extension.source, target), self.extension.settings(actual_label))
+            self.burst_label = actual_label
+            self.set_message(f"BURST 0/{target} - Hold {self.get_gesture_display(actual_label)}", duration=15.0)
+            print(f"\n[COLLECTION] Burst started for {actual_label} | {self.extension.describe_conditions()}")
+            return
         self.burst_target = target
         self.burst_count = 0
         self.burst_label = actual_label
@@ -510,6 +659,21 @@ class LiveFeedbackRecorder:
 
     def step_burst(self, result: dict[str, Any] | None, clean_frame: np.ndarray | None):
         if not self.is_burst_active or result is None or clean_frame is None:
+            return
+        if self._extension_burst is not None:
+            burst, _ = self._extension_burst
+            frame_id = result["frame_scheduler"]["source_frame_id"]
+            if burst.accepts(frame_id, result):
+                try:
+                    jpeg = self.extension.frame_jpeg(clean_frame)
+                except (ValueError, cv2.error) as error:
+                    self._extension_burst = None
+                    self.set_message(str(error), duration=4.0, color=(0, 0, 255))
+                    return
+                if burst.observe(frame_id, jpeg, result):
+                    self.set_message(f"BURST {len(burst.frames)}/{burst.target} - Hold {self.get_gesture_display(self.burst_label)}",
+                                     duration=15.0)
+            self.poll_extension_burst()
             return
         now = time.monotonic()
         if now - self._last_saved_time < 0.10:
@@ -537,6 +701,33 @@ class LiveFeedbackRecorder:
                 msg = f"BURST: {self.burst_count}/{self.burst_target} ({pct}%) [{display}] - Tilt hand gently"
                 self.set_message(msg, duration=1.0, color=(0, 255, 255))
 
+    def poll_extension_burst(self):
+        if self._extension_burst is not None:
+            burst, settings = self._extension_burst
+            if burst.finished:
+                self._extension_burst = None
+                if burst.frames:
+                    self._burst_save = self._burst_writer.submit(self.extension.save_burst, burst, settings)
+                    self.set_message("Saving burst photos...", duration=15.0)
+                else:
+                    self.set_message("No hand tracked during the burst.", duration=4.0, color=(0, 0, 255))
+        if self._burst_save is None or not self._burst_save.done():
+            return
+        try:
+            saved = self._burst_save.result()
+            message = f"BURST SAVED {saved['saved']} photos of {self.get_gesture_display(self.burst_label)}"
+            if saved["duplicates"]:
+                print(f"[COLLECTION] Skipped {saved['duplicates']} already-saved images.")
+            if saved["error"]:
+                message += f". {saved['error']}"
+            self.set_message(message, duration=5.0, color=(50, 240, 120) if not saved["error"] else (0, 0, 255))
+            print(f"[COLLECTION] {message}")
+        except (OSError, ValueError) as error:
+            self.set_message(str(error), duration=5.0, color=(0, 0, 255))
+            print(f"[COLLECTION] {error}")
+        finally:
+            self._burst_save = None
+
     def set_message(self, message: str, duration: float = 2.5, color: tuple[int, int, int] = (0, 255, 255)):
         self.status_message = message
         self.status_until = time.monotonic() + duration
@@ -556,12 +747,18 @@ class LiveFeedbackRecorder:
         is_neg = (self.target_gesture == "no_gesture")
         tag_color = (0, 165, 255) if is_neg else (50, 240, 120)
 
-        tag_text = f"REC TARGET: [{info[2]}] - {info[3]}"
-        cv2.putText(frame, tag_text, (15, strip_y1 + 23), cv2.FONT_HERSHEY_SIMPLEX, 0.50, tag_color, 2, cv2.LINE_AA)
-
-        controls_text = "SPACE: Log 1x | B: Burst 30 | TAB: Next | 0-9: Select | H: Help"
-        (cw, _), _ = cv2.getTextSize(controls_text, cv2.FONT_HERSHEY_SIMPLEX, 0.44, 1)
-        cv2.putText(frame, controls_text, (max(15, w - cw - 15), strip_y1 + 23), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (190, 190, 190), 1, cv2.LINE_AA)
+        if self.extension is not None:
+            cv2.putText(frame, f"CAPTURE {info[2]}", (15, strip_y1 + 14),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.46, tag_color, 1, cv2.LINE_AA)
+            cv2.putText(frame, self.extension.describe_conditions() + "  |  SPACE save  |  B burst",
+                        (15, strip_y1 + 28), cv2.FONT_HERSHEY_SIMPLEX, 0.40,
+                        (190, 190, 190), 1, cv2.LINE_AA)
+        else:
+            tag_text = f"REC TARGET: [{info[2]}] - {info[3]}"
+            cv2.putText(frame, tag_text, (15, strip_y1 + 23), cv2.FONT_HERSHEY_SIMPLEX, 0.50, tag_color, 2, cv2.LINE_AA)
+            controls_text = "SPACE: Log 1x | B: Burst 30 | TAB: Next | 0-9: Select | H: Help"
+            (cw, _), _ = cv2.getTextSize(controls_text, cv2.FONT_HERSHEY_SIMPLEX, 0.44, 1)
+            cv2.putText(frame, controls_text, (max(15, w - cw - 15), strip_y1 + 23), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (190, 190, 190), 1, cv2.LINE_AA)
 
         # 2. Flash Status / Burst Message Notification Banner
         if time.monotonic() < self.status_until and self.status_message:
@@ -596,7 +793,7 @@ class LiveFeedbackRecorder:
         cv2.addWeighted(overlay, 0.92, frame, 0.08, 0, frame)
 
         # Header
-        title = "LIVE CAMERA GESTURE TRAINING CHEATSHEET"
+        title = "SIX NEW GESTURES" if self.extension is not None else "LIVE CAMERA GESTURE TRAINING CHEATSHEET"
         (tw, _), _ = cv2.getTextSize(title, cv2.FONT_HERSHEY_SIMPLEX, 0.65, 2)
         cv2.putText(frame, title, (cx1 + (cw - tw) // 2, cy1 + 32), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 240, 255), 2, cv2.LINE_AA)
         cv2.line(frame, (cx1 + 20, cy1 + 45), (cx2 - 20, cy1 + 45), (60, 60, 60), 1)
@@ -606,7 +803,7 @@ class LiveFeedbackRecorder:
         y_start = cy1 + 75
         row_h = 28
 
-        for idx, (hotkeys, label, display, action, hint) in enumerate(RECORDABLE_GESTURES):
+        for idx, (_, label, display, action, hint) in enumerate(self.targets):
             col_x = cx1 + 25 if idx < 7 else mid_x + 15
             row_y = y_start + (idx % 7) * row_h
 
@@ -619,13 +816,18 @@ class LiveFeedbackRecorder:
             hint_str = f"[{hint}]"
             cv2.putText(frame, f"{hint_str:<7}", (col_x, row_y), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (0, 230, 230), 1, cv2.LINE_AA)
             cv2.putText(frame, f"{display:<13}", (col_x + 65, row_y), cv2.FONT_HERSHEY_SIMPLEX, 0.48, bullet_color, 2 if is_active else 1, cv2.LINE_AA)
-            cv2.putText(frame, f"-> {action}", (col_x + 195, row_y), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (170, 170, 170), 1, cv2.LINE_AA)
+            if self.extension is None:
+                cv2.putText(frame, f"-> {action}", (col_x + 195, row_y), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (170, 170, 170), 1, cv2.LINE_AA)
 
         # Bottom Instructions
         footer_y = cy2 - 40
         cv2.line(frame, (cx1 + 20, footer_y - 15), (cx2 - 20, footer_y - 15), (60, 60, 60), 1)
-        f_text1 = f"ACTIVE TARGET: [{self.target_gesture.upper()}] | SPACE: Save 1x | B: Burst 30 | TAB: Cycle"
-        f_text2 = "Press 'H' or 'ESC' to close this cheatsheet"
+        if self.extension is not None:
+            f_text1 = "SPACE save  |  B burst  |  TAB next  |  V surface  |  J hand  |  T tilt"
+            f_text2 = "H or ESC closes this menu. See the terminal for the pose instructions."
+        else:
+            f_text1 = f"ACTIVE TARGET: [{self.target_gesture.upper()}] | SPACE: Save 1x | B: Burst 30 | TAB: Cycle"
+            f_text2 = "Press 'H' or 'ESC' to close this cheatsheet"
         cv2.putText(frame, f_text1, (cx1 + 25, footer_y + 8), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (50, 240, 120), 1, cv2.LINE_AA)
         cv2.putText(frame, f_text2, (cx1 + 25, footer_y + 28), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (150, 150, 150), 1, cv2.LINE_AA)
 
@@ -637,6 +839,8 @@ def _handle_key(
     result: dict[str, Any] | None = None,
     clean_frame: np.ndarray | None = None,
 ) -> bool:
+    if recorder is not None and recorder.extension is not None:
+        recorder.poll_extension_burst()
     if key == -1:
         return False
     key &= 0xFF
@@ -660,6 +864,12 @@ def _handle_key(
         recorder.show_help = not recorder.show_help
         return False
 
+    if key in (ord("b"), ord("B")):
+        recorder.start_burst()
+        return False
+    if recorder.extension is not None and (recorder.is_burst_active or recorder._burst_save is not None):
+        return False
+
     # Target cycling with TAB or g/G
     if key in (9, ord("g")):
         recorder.next_target(step=1)
@@ -673,23 +883,20 @@ def _handle_key(
         recorder.record_single(result, clean_frame)
         return False
 
-    # Burst capture for current active target: b
-    if key == ord("b"):
-        recorder.start_burst(target=30)
-        return False
-
-    # Direct shortcuts with instant single-sample capture (muscle memory):
-    if key == ord("n"):
-        recorder.set_target("no_gesture", announce=False)
-        recorder.record_single(result, clean_frame, actual_label="no_gesture")
-        return False
-    if key == ord("f"):
-        recorder.set_target("fist", announce=False)
-        recorder.record_single(result, clean_frame, actual_label="fist")
-        return False
+    if recorder.extension is not None:
+        if key in (ord("v"), ord("j"), ord("t")):
+            recorder.extension.adjust_condition(key)
+            recorder.announce_target()
+            return False
+    else:
+        if key in (ord("n"), ord("f")):
+            label = "no_gesture" if key == ord("n") else "fist"
+            recorder.set_target(label, announce=False)
+            recorder.record_single(result, clean_frame, actual_label=label)
+            return False
 
     # Direct key selection for any gesture in taxonomy:
-    for hotkeys, label, display, action, hint in RECORDABLE_GESTURES:
+    for hotkeys, label, _, _, _ in recorder.targets:
         if key in hotkeys:
             recorder.set_target(label)
             return False

@@ -76,6 +76,13 @@ def verify(report, host_report, native_report, minimum_version=None):
             if package == 'static_gesture_runtime':
                 filename = name + '_manifest.json'
                 assert archive.read(f'assets/flutter_assets/packages/{package}/assets/models/{filename}') == (source.parent / filename).read_bytes(), filename
+        extra_pose = 'gesture_extra_poses.json'
+        desktop_pose = ROOT / 'models' / extra_pose
+        if desktop_pose.is_file():
+            bundled = archive.read(f'assets/flutter_assets/packages/static_gesture_runtime/assets/models/{extra_pose}')
+            assert bundled == desktop_pose.read_bytes()
+            assert bundled == (ROOT / 'static_gesture_runtime/flutter/assets/models' / extra_pose).read_bytes()
+            model_hashes['gesture_extra_poses'] = digest(bundled)
         assert any(b'gesture_lab/ncm_network' in archive.read(name)
                    for name in archive.namelist() if name.endswith('.dex'))
         if release >= (2, 0, 4):
@@ -92,8 +99,11 @@ def verify(report, host_report, native_report, minimum_version=None):
                 assert digest((ROOT / path).read_bytes()) == sha
         if release >= (2, 0, 6):
             dex = b''.join(archive.read(name) for name in archive.namelist() if name.endswith('.dex'))
-            assert ('Transport revision: v' + version[1]).encode() in dex and b'with force=true' in dex
-            transport = (ROOT / 'flutter_gesture_tester/android/app/src/main/kotlin/com/gesturelab/gesture_model_tester/UsbNcmStream.kt').read_text()
+            source = ROOT / 'flutter_gesture_tester/android/app/src/main/kotlin/com/gesturelab/gesture_model_tester'
+            # Gesture-only releases can use the same native transport revision.
+            revision = re.search(r'Transport revision: v[0-9.]+', (source / 'NcmNetworkBridge.kt').read_text())
+            assert revision and revision[0].encode() in dex and b'with force=true' in dex
+            transport = (source / 'UsbNcmStream.kt').read_text()
             assert 'conn.claimInterface(ctl, true)' in transport
             assert 'conn.claimInterface(active, true)' in transport
     host_report = Path(host_report).resolve()

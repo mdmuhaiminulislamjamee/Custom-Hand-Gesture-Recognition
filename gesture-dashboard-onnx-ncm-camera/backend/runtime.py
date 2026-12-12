@@ -12,6 +12,7 @@ import numpy as np
 from .config import (DISABLED_GESTURES, DORSAL_REJECTION_REASON,
                      OPEN_HAND_LOWER_ARC_REJECTION_REASON, OPEN_PALM_ANGLE_REJECTION_REASON, RuntimeConfig,
                      STOP_INVERTED_ANGLE_REJECTION_REASON)
+from .extra_gestures import ExtraGesture
 
 
 class InferenceStartLimiter:
@@ -120,6 +121,7 @@ class TemporalGate:
     _last_label: str | None = None
     _rejected_frames: int = 0
     _last_update_at: float | None = None
+    _extra_label: str | None = None
 
     def reset(self) -> None:
         self._history.clear()
@@ -127,6 +129,7 @@ class TemporalGate:
         self._last_label = None
         self._rejected_frames = 0
         self._last_update_at = None
+        self._extra_label = None
 
     def reject(
         self,
@@ -135,6 +138,8 @@ class TemporalGate:
         probabilities: np.ndarray | None = None,
         known_gesture_mass: float = 0.0,
     ) -> TemporalDecision:
+        class_names = (self.config.class_names if self._extra_label is None
+                       else (self._extra_label, self.config.reject_label))
         self._rejected_frames += 1
         # Allow a 1-frame grace dropout for a held gesture before discarding historical hold state
         if self._rejected_frames >= 2 or not self._history:
@@ -145,10 +150,10 @@ class TemporalGate:
         values = (
             np.asarray(probabilities, dtype=np.float64).reshape(-1)
             if probabilities is not None
-            else np.zeros(len(self.config.class_names), dtype=np.float64)
+            else np.zeros(len(class_names), dtype=np.float64)
         )
-        if len(values) != len(self.config.class_names):
-            values = np.zeros(len(self.config.class_names), dtype=np.float64)
+        if len(values) != len(class_names):
+            values = np.zeros(len(class_names), dtype=np.float64)
         total = float(values.sum())
         if total > 1e-12:
             values = values / total
@@ -161,7 +166,7 @@ class TemporalGate:
             reason=reason,
             probabilities={
                 name: float(values[index])
-                for index, name in enumerate(self.config.class_names)
+                for index, name in enumerate(class_names)
             },
             held_seconds=0.0,
             probability_margin=0.0,
@@ -185,10 +190,26 @@ class TemporalGate:
         expanded_thumb_direction_recovery: bool = False,
         continued_direction_recovery: bool = False,
         peace_pair_recovery: bool = False,
+        extra_gesture: ExtraGesture | None = None,
     ) -> TemporalDecision:
         now = time.monotonic() if now is None else float(now)
-        row = np.asarray(probabilities, dtype=np.float64).reshape(-1)
-        if len(row) != len(self.config.class_names):
+        extra_label = None if extra_gesture is None else extra_gesture.label
+        returning_from_extra = self._extra_label is not None and extra_label is None
+        if self._extra_label != extra_label:
+            if self._last_update_at is not None and now <= self._last_update_at:
+                return self.reject("duplicate or out-of-order frame timestamp")
+            # Evidence from the original model and the pose extension has
+            # different labels. Start a fresh hold when changing between them.
+            self.reset()
+        self._extra_label = extra_label
+        class_names = self.config.class_names
+        if extra_gesture is None:
+            row = np.asarray(probabilities, dtype=np.float64).reshape(-1)
+        else:
+            class_names = (extra_gesture.label, self.config.reject_label)
+            row = np.array((extra_gesture.confidence, 1.0 - extra_gesture.confidence))
+            known_gesture_mass = extra_gesture.confidence
+        if len(row) != len(class_names):
             raise ValueError("Probability count does not match the configured class order.")
         if (
             not np.isfinite(row).all()
@@ -200,7 +221,7 @@ class TemporalGate:
             return self.reject("invalid known-gesture mass")
         row = np.clip(row, 1e-12, None)
         row /= row.sum()
-        if self.config.class_names[int(row.argmax())] in DISABLED_GESTURES:
+        if class_names[int(row.argmax())] in DISABLED_GESTURES:
             # A hard negative clears the hold immediately, including its grace
             # frame. It must never become a second-best command after masking.
             self.reset()
@@ -218,7 +239,7 @@ class TemporalGate:
                 probabilities=row,
                 known_gesture_mass=known_gesture_mass,
             )
-        geometry_gesture = self.config.class_names[int(row.argmax())]
+        geometry_gesture = class_names[int(row.argmax())]
         recovery_mass_ok = bool(
             known_gesture_mass >= self.config.geometry_recovery_mass_floor
         )
@@ -305,6 +326,7 @@ class TemporalGate:
             or (label_changed and not self.config.responsive_confirmation)
         ):
             self.reset()
+            self._extra_label = extra_label
         if self._last_update_at is not None and now <= self._last_update_at:
             return self.reject("duplicate or out-of-order frame timestamp")
         self._last_update_at = now
@@ -316,7 +338,7 @@ class TemporalGate:
             row if self.config.responsive_confirmation else ema_rows[-1]
         )
         final_index = int(np.argmax(final_probabilities))
-        gesture = self.config.class_names[final_index]
+        gesture = class_names[final_index]
         confidence = float(final_probabilities[final_index])
         if self.config.responsive_confirmation:
             window_size = max(1, int(self.config.confirmation_window_frames))
@@ -335,6 +357,8 @@ class TemporalGate:
         )
         held_seconds = max(0.0, now - label_started_at)
         required_hold = self.config.minimum_hold_seconds
+        if extra_gesture is not None:
+            required_hold = max(.18, required_hold)
         if self.config.responsive_confirmation:
             if directional_fallback and known_gesture_mass < self.config.known_mass_floor:
                 required_hold = max(required_hold, self.config.directional_fallback_hold_seconds)
@@ -355,6 +379,8 @@ class TemporalGate:
                 required_hold = max(required_hold, 0.45)
         strong_confirmation = bool(
             self.config.responsive_confirmation
+            and extra_gesture is None
+            and not returning_from_extra
             and known_gesture_mass >= self.config.known_mass_floor
             and raw_confidence >= self.config.strong_confirmation_confidence
             and probability_margin >= self.config.strong_confirmation_margin
@@ -401,7 +427,7 @@ class TemporalGate:
             reason=reason,
             probabilities={
                 name: float(final_probabilities[index])
-                for index, name in enumerate(self.config.class_names)
+                for index, name in enumerate(class_names)
             },
             held_seconds=held_seconds,
             probability_margin=probability_margin,

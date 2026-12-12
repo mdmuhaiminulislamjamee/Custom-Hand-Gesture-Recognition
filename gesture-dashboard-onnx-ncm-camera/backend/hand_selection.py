@@ -61,8 +61,13 @@ def palm_center(row):
     return np.asarray(row["points"])[[0, 5, 9, 13, 17]].mean(axis=0)
 
 
-def gate_arguments(details, quality) -> dict[str, Any]:
+def gate_arguments(details, quality, *, extra_gesture=None) -> dict[str, Any]:
     """Use the production geometry/open-set rules for every hand candidate."""
+    if extra_gesture is not None:
+        if extra_gesture.label == "no_gesture":
+            return {"pose_valid": False, "known_gesture_mass": 0.0,
+                    "rejection_reason": "HaGRID Gun needs a clear horizontal direction"}
+        return {"extra_gesture": extra_gesture}
     pose = details.get("pose_validation") or {}
     direction = details.get("directional") or {}
     negative = float((quality.get("online_adapter") or {}).get("negative_support", 0))
@@ -517,7 +522,9 @@ class AutomaticHandSelector:
                        and metrics["hand_span_px"] >= self.policy.minimum_span_pixels
                        and metrics["hand_short_side_px"] >= self.policy.minimum_short_side_pixels)
             args = row.get("gate_args", {})
-            label = self.config.class_names[int(np.argmax(row["probabilities"]))] if "probabilities" in row else None
+            label = row.get("resolved_label")
+            if label is None and "probabilities" in row:
+                label = self.config.class_names[int(np.argmax(row["probabilities"]))]
             dorsal_ok = label != "dorsal" or metrics["palm_scale_px"] >= self.policy.minimum_dorsal_palm_pixels
             if not size_ok or not dorsal_ok:
                 reason = "hand_too_small" if not size_ok else "dorsal_hand_too_small"

@@ -14,6 +14,7 @@ from typing import Any
 import numpy as np
 
 from .config import DISABLED_GESTURES, DORSAL_REJECTION_REASON, MODELS_DIRECTORY, RuntimeConfig
+from .extra_gestures import ExtraPoseClassifier, MODEL_FILE as EXTRA_POSE_MODEL_FILE
 from .follow_object import FollowObjectStateMachine
 from .geometry import GeometryResolver, landmarks_to_feature
 from .runtime import TemporalGate
@@ -28,6 +29,20 @@ LANDMARK_FAST_ALPHA = 0.72
 LANDMARK_MOTION_GAIN = 1.35
 MAX_LANDMARK_SHAPE_JUMP = 0.62
 MAX_LANDMARK_CENTROID_JUMP = 1.20
+
+
+def _prefer_extra_pose(extra, probabilities, details, quality, config):
+    if extra is None or extra.reserves_pose:
+        return extra
+    # Preserve a confident original command when its independent geometry
+    # agrees with the original model, for example a projected Thumbs Down.
+    top = int(np.argmax(probabilities))
+    pose = details.get("pose_validation") or {}
+    if (pose.get("valid", False) and pose.get("gesture") == config.class_names[top]
+            and probabilities[top] >= config.strong_confirmation_confidence
+            and quality.get("known_gesture_mass", 0.) >= .90):
+        return None
+    return extra
 
 
 @dataclass(slots=True)
@@ -768,6 +783,8 @@ def adaptive_low_light_preprocess(
 
 
 class InferenceEngine:
+    extra_poses: ExtraPoseClassifier | None = None
+
     def __init__(
         self,
         config: RuntimeConfig,
@@ -781,6 +798,10 @@ class InferenceEngine:
         )
         self.detector = HandDetector(models_directory / "hand_landmarker.task")
         self.resolver = GeometryResolver(config)
+        self.extra_poses = ExtraPoseClassifier.load(
+            models_directory / EXTRA_POSE_MODEL_FILE,
+            float((config.raw.get("directional_resolution") or {}).get("minimum_axis_dominance", .73)),
+        )
         self._lock = threading.Lock()
 
     def close(self) -> None:
@@ -998,6 +1019,7 @@ class InferenceEngine:
 
         with self._lock:
             landmark_started = time.perf_counter()
+            extra_gesture = None
             preferred_direction = (
                 session.last_screen_direction
                 if session.selected_track_id is not None
@@ -1018,10 +1040,17 @@ class InferenceEngine:
                         preferred_direction=(preferred_direction
                             if row.get("track_id") == session.selected_track_id else None))
                     row["probabilities"] = resolved
-                    row["gate_args"] = gate_arguments(details, quality)
-                    row["resolved_label"] = self.config.class_names[int(np.argmax(resolved))]
+                    if "extra_pose_match" not in row:
+                        row["extra_pose_match"] = (self.extra_poses.match(
+                            row["points"], image.shape, row["world_landmarks"])
+                            if self.extra_poses is not None else None)
+                    extra = _prefer_extra_pose(
+                        row["extra_pose_match"], probabilities, details, quality, self.config)
+                    row["gate_args"] = gate_arguments(details, quality, extra_gesture=extra)
+                    row["resolved_label"] = (extra.label if extra is not None
+                                             else self.config.class_names[int(np.argmax(resolved))])
                     pose_validation = details.get("pose_validation") or {}
-                    return 1.0 if pose_validation.get("valid", False) else 0.0
+                    return 1.0 if extra is not None or pose_validation.get("valid", False) else 0.0
                 except ValueError:
                     return -0.5
             detector_quality: dict[str, Any]
@@ -1050,6 +1079,7 @@ class InferenceEngine:
                     detector_quality["rejection_reason"] = detector_quality.get("rejection_reason") or selection["reason"]
                 else:
                     detector_quality.update(chosen["metrics"])
+                    extra_gesture = chosen.get("extra_pose_match")
                     track_id = chosen["track_id"]
                     if track_id != session.selected_track_id or chosen.get("identity_reacquired", False):
                         session.direction_stability.reset()
@@ -1122,6 +1152,8 @@ class InferenceEngine:
             # the final label disagree with the correctly detected hand.
             classification_landmarks = raw_landmarks if isinstance(self.detector, HandDetector) else landmarks
             feature = landmarks_to_feature(classification_landmarks)
+            if not isinstance(self.detector, HandDetector) and self.extra_poses is not None:
+                extra_gesture = self.extra_poses.match(classification_landmarks, image.shape, world_landmarks)
             feature_ms = (time.perf_counter() - feature_started) * 1000
             follow_was_active = session.follow_object.active
             selected_name = self.model_manager.resolve_name(model_name)
@@ -1150,58 +1182,34 @@ class InferenceEngine:
         raw_probabilities, classifier_ms, selected_quality = model_rows[selected_name]
         resolved_probabilities = resolved_rows[selected_name]
         resolver_details = resolver_rows[selected_name]
+        extra_gesture = _prefer_extra_pose(
+            extra_gesture, raw_probabilities, resolver_details, selected_quality, self.config)
         pose_validation = resolver_details.get("pose_validation") or {}
         direction_details = resolver_details.get("directional") or {}
-        negative_support = float(
-            (selected_quality.get("online_adapter") or {}).get("negative_support", 0)
-        )
-        geometry_supported = bool(pose_validation.get("geometry_supported", False)) and negative_support <= 0
-        directional_recovery = bool(
-            geometry_supported
-            and direction_details.get("strong_geometry", False)
-            and direction_details.get("model_supported_pose", False)
-        )
-        if (not pose_validation.get("valid", True)
+        if extra_gesture is not None:
+            resolver_details["extra_gesture"] = asdict(extra_gesture)
+        if (extra_gesture is None and not pose_validation.get("valid", True)
                 and pose_validation.get("reason") not in {DORSAL_HANDS_SIMILAR_REASON, DORSAL_REJECTION_REASON}):
             if isinstance(self.detector, HandDetector):
                 session.hand_selector.detector_state["pose_recovery_requested"] = True
             elif hasattr(self.detector, "request_pose_recovery"):
                 self.detector.request_pose_recovery()
-        boundary_candidate = session.direction_stability.boundary_candidate(
-            str(pose_validation.get("gesture")), bool(pose_validation.get("valid", False)), direction_details)
-        decision = session.temporal_gate.update(
-            resolved_probabilities,
-            now=now,
-            known_gesture_mass=float(
-                selected_quality.get("known_gesture_mass", 1.0)
-            ),
-            pose_valid=bool(pose_validation.get("valid", True)) and not boundary_candidate,
-            rejection_reason=str(
-                pose_validation.get("reason", "pose geometry rejected")
-            ),
-            geometry_supported=geometry_supported,
-            directional_recovery=directional_recovery,
-            sideways_palm_recovery=bool(pose_validation.get("sideways_palm_recovery", False)),
-            stop_inverted_recovery=bool(
-                geometry_supported and pose_validation.get("stop_inverted_recovery", False)),
-            peace_pair_recovery=bool(
-                geometry_supported and pose_validation.get("peace_pair_recovery", False)),
-            horizontal_direction_recovery=bool(
-                geometry_supported and pose_validation.get("horizontal_direction_recovery", False)),
-            dorsal_range_recovery=bool(pose_validation.get("dorsal_range_recovery", False)),
-            expanded_thumb_direction_recovery=bool(
-                geometry_supported and pose_validation.get("expanded_thumb_direction_recovery", False)),
-            continued_direction_recovery=bool(
-                geometry_supported and direction_details.get("continued_direction", False)),
-        )
+        boundary_candidate = (extra_gesture is None and session.direction_stability.boundary_candidate(
+            str(pose_validation.get("gesture")), bool(pose_validation.get("valid", False)), direction_details))
+        gate_args = gate_arguments(resolver_details, selected_quality, extra_gesture=extra_gesture)
+        if boundary_candidate:
+            gate_args["pose_valid"] = False
+        decision = session.temporal_gate.update(resolved_probabilities, now=now, **gate_args)
 
         ordered_raw = np.sort(raw_probabilities)
         override = session.direction_stability.update(
             label=str(pose_validation.get("gesture")) if boundary_candidate else decision.predicted_gesture,
-            qualified=bool(pose_validation.get("valid", False)
-                           and (boundary_candidate or decision.predicted_gesture != self.config.reject_label)),
+            qualified=(extra_gesture.label != self.config.reject_label if extra_gesture is not None
+                       else bool(pose_validation.get("valid", False)
+                                 and (boundary_candidate or decision.predicted_gesture != self.config.reject_label))),
             confirmed=decision.execute, now=now, directional=direction_details,
-            hard_rejection=bool(pose_validation.get("hard_negative", False)
+            hard_rejection=bool((extra_gesture is not None and extra_gesture.label == self.config.reject_label)
+                or pose_validation.get("hard_negative", False)
                 or (resolver_details.get("hand_shape") or {}).get("open_hand_lower_arc", False)
                 or (resolver_details.get("hand_shape") or {}).get("reverse_closed_fist", False)
                 or (resolver_details.get("hand_shape") or {}).get("downward_closed_fist", False)),
@@ -1216,42 +1224,12 @@ class InferenceEngine:
 
         diagnostic_results: dict[str, dict[str, Any]] = {}
         for name, (probabilities, elapsed_ms, model_quality) in model_rows.items():
-            model_pose = resolver_rows[name].get("pose_validation") or {}
-            model_direction = resolver_rows[name].get("directional") or {}
-            model_negative_support = float(
-                (model_quality.get("online_adapter") or {}).get("negative_support", 0)
-            )
-            model_geometry_supported = bool(model_pose.get("geometry_supported", False)) and model_negative_support <= 0
             model_decision = (
                 decision if name == selected_name
                 else session.diagnostic_gate(name).update(
                     resolved_rows[name],
                     now=now,
-                    known_gesture_mass=float(
-                        model_quality.get("known_gesture_mass", 1.0)
-                    ),
-                    pose_valid=bool(model_pose.get("valid", True)),
-                    rejection_reason=str(
-                        model_pose.get("reason", "pose geometry rejected")
-                    ),
-                    geometry_supported=model_geometry_supported,
-                    directional_recovery=bool(
-                        model_geometry_supported
-                        and model_direction.get("strong_geometry", False)
-                        and model_direction.get("model_supported_pose", False)
-                    ),
-                    sideways_palm_recovery=bool(model_pose.get("sideways_palm_recovery", False)),
-                    stop_inverted_recovery=bool(
-                        model_geometry_supported and model_pose.get("stop_inverted_recovery", False)),
-                    peace_pair_recovery=bool(
-                        model_geometry_supported and model_pose.get("peace_pair_recovery", False)),
-                    horizontal_direction_recovery=bool(
-                        model_geometry_supported and model_pose.get("horizontal_direction_recovery", False)),
-                    dorsal_range_recovery=bool(model_pose.get("dorsal_range_recovery", False)),
-                    expanded_thumb_direction_recovery=bool(
-                        model_geometry_supported and model_pose.get("expanded_thumb_direction_recovery", False)),
-                    continued_direction_recovery=bool(
-                        model_geometry_supported and model_direction.get("continued_direction", False)),
+                    **gate_arguments(resolver_rows[name], model_quality),
                 )
             )
             diagnostic_results[name] = {
@@ -1278,8 +1256,9 @@ class InferenceEngine:
             session.last_screen_direction = None
 
         switch_pending = bool((detector_quality.get("selection") or {}).get("switch_pending"))
-        if decision.execute and decision.predicted_gesture == "stop_inverted" and not switch_pending:
-            # Returning home also cancels a partially completed tracking setup.
+        if (decision.execute and not switch_pending
+                and decision.predicted_gesture in {"stop_inverted", "stop_holder_movement"}):
+            # Both stop commands cancel a partially completed tracking setup.
             session.follow_object.reset()
             follow_was_active = False
         follow = session.follow_object.observe(
@@ -1293,7 +1272,7 @@ class InferenceEngine:
             source=selected_name,
             now=now,
         )
-        mapped_action = self.config.gesture_to_action.get(
+        mapped_action = self.config.command_actions.get(
             decision.predicted_gesture, "No Gesture"
         )
         runtime_action = "Wait / No Action"
@@ -1313,6 +1292,7 @@ class InferenceEngine:
             new_action_edge = decision.predicted_gesture != session.last_action_gesture
             cooldown_ready = bool(
                 self.config.responsive_confirmation
+                or decision.predicted_gesture == "stop_holder_movement"
                 or now - session.last_action_at >= self.config.action_cooldown_seconds
             )
             if new_action_edge and cooldown_ready:

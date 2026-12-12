@@ -66,6 +66,15 @@ GESTURE_TO_ACTION = {
     "stop_inverted": "Return to main position",
 }
 
+EXTRA_GESTURE_ACTIONS = {
+    "progress_bar_forward": "Progress Bar Forward",
+    "progress_bar_backward": "Progress Bar Backward",
+    "increase_brightness": "Increase Brightness",
+    "decrease_brightness": "Decrease Brightness",
+    "mute_unmute": "Mute / Unmute",
+    "stop_holder_movement": "Stop Holder Movement",
+}
+
 FEATURE_NAMES = (
     [f"landmark_{index}_{axis}" for index in range(21) for axis in ("x", "y")]
     + [f"landmark_{index}_radius" for index in range(21)]
@@ -206,6 +215,10 @@ class RuntimeConfig:
         return {name: index for index, name in enumerate(self.class_names)}
 
     @property
+    def command_actions(self) -> dict[str, str]:
+        return self.gesture_to_action | EXTRA_GESTURE_ACTIONS
+
+    @property
     def frame_interval_ms(self) -> int:
         return max(1, round(1000 / max(self.target_fps, 0.1)))
 
@@ -216,11 +229,11 @@ class RuntimeConfig:
     def public_dict(self) -> dict[str, Any]:
         return {
             "class_names": self.class_names,
-            "active_class_names": ACTIVE_CLASS_NAMES,
+            "active_class_names": list(self.command_actions),
             "disabled_gestures": sorted(DISABLED_GESTURES),
             "feedback_labels": self.feedback_labels,
             "reject_label": self.reject_label,
-            "gesture_to_action": self.gesture_to_action,
+            "gesture_to_action": self.command_actions,
             "feature_count": len(self.feature_names),
             "target_fps": self.target_fps,
             "frame_interval_ms": self.frame_interval_ms,

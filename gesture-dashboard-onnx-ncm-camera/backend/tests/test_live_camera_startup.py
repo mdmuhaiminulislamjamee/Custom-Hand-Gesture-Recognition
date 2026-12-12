@@ -73,7 +73,8 @@ def test_startup_prints_active_commands_without_looking_up_retired_dorsal(monkey
                         lambda config: SimpleNamespace(status=lambda: {"ready": False}))
     run_live_camera.main()
     output = capsys.readouterr().out
-    assert "Commands (12):" in output
+    assert "Commands (18):" in output
+    assert "mute_unmute" in output
     assert "Stop inverted: Return to main position" in output
     assert "dorsal       ->" not in output
     assert "Return to Default Position" not in output

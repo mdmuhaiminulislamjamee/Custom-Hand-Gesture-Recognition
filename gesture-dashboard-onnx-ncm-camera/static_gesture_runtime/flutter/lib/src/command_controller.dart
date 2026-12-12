@@ -16,6 +16,15 @@ const staticGestureLabels = <String>[
   'stop_inverted',
 ];
 
+const staticExtraGestureActions = <String, String>{
+  'progress_bar_forward': 'Progress Bar Forward',
+  'progress_bar_backward': 'Progress Bar Backward',
+  'increase_brightness': 'Increase Brightness',
+  'decrease_brightness': 'Decrease Brightness',
+  'mute_unmute': 'Mute / Unmute',
+  'stop_holder_movement': 'Stop Holder Movement',
+};
+
 const staticGestureActions = <String, String>{
   'left': 'Move Left',
   'right': 'Move Right',
@@ -29,6 +38,7 @@ const staticGestureActions = <String, String>{
   'peace': 'Turn 90 Degrees',
   'rock': 'Backup',
   'stop_inverted': 'Return to main position',
+  ...staticExtraGestureActions,
 };
 
 class StaticConfirmationPolicy {
@@ -116,6 +126,12 @@ class StaticCommandController {
     }
     _lastTimestampMs = timestampMs;
     _neutralFrames = label == 'no_gesture' ? _neutralFrames + 1 : 0;
+    // A single noisy frame during a new pose can resemble an original
+    // gesture. Require another observation before switching back.
+    final returningFromExtra =
+        staticExtraGestureActions.containsKey(_currentLabel) &&
+            staticGestureLabels.contains(label);
+    if (returningFromExtra) _evidence.clear();
     if (_currentLabel != label) {
       _currentLabel = label;
       _currentSinceMs = timestampMs;
@@ -125,6 +141,7 @@ class StaticCommandController {
     final matches = _evidence.where((value) => value == label).length;
     final strong = label != 'no_gesture' &&
         allowStrongShortcut &&
+        !returningFromExtra &&
         confidence >= policy.strongConfidence &&
         margin >= policy.strongMargin;
     final held = timestampMs - _currentSinceMs! >= minimumHoldMs;

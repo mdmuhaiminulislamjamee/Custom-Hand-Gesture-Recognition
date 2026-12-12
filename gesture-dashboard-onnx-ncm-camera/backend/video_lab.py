@@ -24,7 +24,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 
 from .config import ACTIVE_CLASS_NAMES, CLASS_NAMES, DISABLED_GESTURES
-from .data_collection import atomic_json, collection_plan, identifier
+from .data_collection import RETIRED_NEGATIVE_VIEWS, atomic_json, collection_plan, identifier
 
 
 MAX_UPLOAD_BYTES = 256 * 1024 * 1024
@@ -414,7 +414,8 @@ class VideoLabStore:
             for index, timestamp, jpeg in self._frames(clip, interval):
                 progress(timestamp / clip["duration_seconds"])
                 segment = next((s for s in clip["segments"] if s["start"] <= timestamp < s["end"]), None)
-                if segment is None or segment["label"] == "uncertain":
+                if (segment is None or segment["label"] == "uncertain"
+                        or segment.get("negative_reason") in RETIRED_NEGATIVE_VIEWS):
                     excluded += 1
                     continue
                 step_id = (f'no_gesture/{segment["negative_reason"]}' if segment["label"] == "no_gesture"
@@ -494,7 +495,9 @@ class VideoLabStore:
                 progress(timestamp / clip["duration_seconds"])
         finally:
             runtime.close()
-        metrics, events = score_replay(clip["segments"], events, clip["duration_seconds"], len(timeline), detected_frames)
+        scored_segments = [segment for segment in clip["segments"]
+                           if segment.get("negative_reason") not in RETIRED_NEGATIVE_VIEWS]
+        metrics, events = score_replay(scored_segments, events, clip["duration_seconds"], len(timeline), detected_frames)
         report = dict(id=uuid.uuid4().hex, clip_id=clip["id"], created_at_utc=utc_now(),
                       model=candidate_job_id or "production", annotations_revision=clip["annotations_revision"],
                       model_metadata=model_metadata, source_fps=clip["fps"],

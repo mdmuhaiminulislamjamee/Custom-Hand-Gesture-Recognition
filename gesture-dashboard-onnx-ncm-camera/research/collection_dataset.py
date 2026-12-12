@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 
 from backend.config import CLASS_NAMES, DISABLED_GESTURES
-from backend.data_collection import collection_plan, identifier
+from backend.data_collection import RETIRED_NEGATIVE_VIEWS, collection_plan, identifier
 from backend.geometry import landmarks_to_feature
 from research.multiview import _empty_capture, direction_from_landmarks, participant_split
 
@@ -24,7 +24,7 @@ def load_collection_dataset(dataset_root: Path):
     if descriptor.get("schema_version") != 2 or descriptor.get("type") != "gesture_image_collection":
         raise ValueError("Unsupported dashboard collection schema")
     labels = [*CLASS_NAMES, "no_gesture"]
-    prompts = {s["id"]: s for s in collection_plan()}
+    prompts = {s["id"]: s for s in collection_plan(include_retired=True)}
     rows, skipped, excluded, seen, relabeled = [], [], [], {}, []
     image_count = 0
     for sidecar in sorted((root / "participants").glob("*/*/*/*/*.json")):
@@ -57,6 +57,10 @@ def load_collection_dataset(dataset_root: Path):
         if digest != row.get("image_sha256") or row.get("sample_id") != digest[:24]:
             raise ValueError(f"Image checksum mismatch: {sidecar.name}")
         key = relative.as_posix()
+        if row["label"] == "no_gesture" and row["view"] in RETIRED_NEGATIVE_VIEWS:
+            excluded.append(dict(image_path=key, training_use="context_only",
+                                 reason="historical_prompt_overlaps_an_active_command"))
+            continue
         provenance = row.get("video_provenance") or {}
         clip_id = provenance.get("clip_id")
         if clip_id and re.fullmatch(r"[a-f0-9]{32}", str(clip_id)):

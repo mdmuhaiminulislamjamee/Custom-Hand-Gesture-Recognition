@@ -8,13 +8,16 @@ This Android tester now runs the same static runtime delivered in
 It uses the supplied dynamic detector's full FP16 palm/landmark models with GPU
 preference and XNNPACK fallback, a persistent one-thread LiteRT classifier
 isolate, newest-frame-only scheduling at up to 10 FPS, independent left/right
-hand state, and the complete twelve-command static policy. The preview draws
+hand state, and 18 static commands. The preview draws
 accepted hand candidates with bounding boxes, rotated ROIs, 21 landmarks and
 skeleton connections even when a real hand's gesture is rejected. Version 2.0.2
 filters compact face/ear, undersized, incomplete and collapsed candidates inside
 the detector worker before classification, overlays or continued ROI tracking.
 The persistent CPU BlazeFace model refreshes at most every 200 ms; cached face
 boxes expire after 500 ms. Both phone and NCM cameras use this shared worker.
+
+Version 2.0.14 adds six commands from the [HaGRID pose extension](../README.md#gesture-and-model-contract).
+The tester shows the confirmed command and its confidence for both phone and NCM cameras.
 
 ## NCM camera
 
@@ -50,10 +53,15 @@ Install `build/app/outputs/flutter-apk/app-release.apk` on a 64-bit Android API
 screen but are not connected to Boss app actions.
 
 The current NCM tester build is
-`releases/GestureLab-v2.0.13-litert-ncm-arm64-diagnostic-release.apk`. It is a
+`releases/GestureLab-v2.0.15-litert-ncm-arm64-diagnostic-release.apk`. It is a
 release-optimized test build signed with the Android debug certificate; replace
 that signing configuration with the owner's production key before store or Boss
 app distribution.
+
+The 2.0.15 APK includes the retrained HaGRID Gun and downward Three classifier.
+Gun Right and Gun Left control seeking. The tester shows those pose names
+separately from the single-finger movement commands. The APK signature,
+model assets and native library checksums were verified on the build host.
 
 Version 2.0.13 adds active-hand ownership shared by phone and NCM cameras.
 The first qualified hand remains active when another appears beside it.

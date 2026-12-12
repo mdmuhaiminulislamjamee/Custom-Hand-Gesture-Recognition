@@ -147,7 +147,9 @@ class GestureResult {
       reason: reason,
       confidence:
           geometry?.confidence ?? (rawIndex < 0 ? 0 : probabilities[rawIndex]),
-      knownMass: classifier?.knownMass ?? 0,
+      knownMass: geometry?.diagnostics.containsKey('extra_pose') == true
+          ? geometry!.knownMass
+          : classifier?.knownMass ?? 0,
       margin:
           geometry?.margin ??
           (order.length < 2
@@ -207,6 +209,9 @@ class GestureResult {
 
 String displayGesture(String value) {
   if (value == 'no_gesture') return 'No gesture';
+  if (value == 'progress_bar_forward') return 'HaGRID Gun Right';
+  if (value == 'progress_bar_backward') return 'HaGRID Gun Left';
+  if (value == 'decrease_brightness') return 'Three Fingers Down';
   return value
       .split('_')
       .map((word) => '${word[0].toUpperCase()}${word.substring(1)}')

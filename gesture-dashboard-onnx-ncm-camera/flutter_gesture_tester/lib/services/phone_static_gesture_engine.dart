@@ -54,6 +54,7 @@ class PhoneStaticGestureEngine {
   Future<void> _initialize() async {
     final runtime = StaticGestureRuntimeApi(
       classifier: StaticTfliteClassifier(model: StaticTfliteModel.float32),
+      enableExtraGestures: true,
       onCommand: onCommand,
     );
     await runtime.initialize();

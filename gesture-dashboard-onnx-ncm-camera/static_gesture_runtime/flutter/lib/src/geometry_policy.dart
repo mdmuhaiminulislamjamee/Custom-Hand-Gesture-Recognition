@@ -36,6 +36,8 @@ abstract final class StaticGeometryPolicy {
   // Match the current production model's scalar qualification contract.
   static const confidenceFloor = .75;
   static const probabilityMarginFloor = .10;
+  static const directionAxisDominance = .73;
+  static const openPalmMaxTilt = 70.0;
 
   static StaticGeometryDecision evaluate({
     required List<double> probabilities,
@@ -567,7 +569,7 @@ abstract final class StaticGeometryPolicy {
         horizontal ||
         worldDirectional ||
         continued;
-    final directional = (dominance >= .73 || horizontal) &&
+    final directional = (dominance >= directionAxisDominance || horizontal) &&
         (!worldIndex ||
             projection >= .20 ||
             continued ||
@@ -641,7 +643,7 @@ abstract final class StaticGeometryPolicy {
     };
     if (!directional) {
       if (_directions.contains(raw))
-        details['reason'] = dominance < .73
+        details['reason'] = dominance < directionAxisDominance
             ? 'direction is diagonal'
             : 'extend index beyond other fingertips';
       return _Resolution(probabilities, details);
@@ -729,7 +731,8 @@ abstract final class StaticGeometryPolicy {
         palmUp = -palmAxis[1] / palmNorm;
     final orientation = _openOrientation(p, width, height);
     final tilt = _number(orientation, 'tilt_from_up_degrees').abs();
-    final openUpper = tilt <= 90.0001, palmAllowed = tilt <= 70.0001;
+    final openUpper = tilt <= 90.0001,
+        palmAllowed = tilt <= openPalmMaxTilt + .0001;
     final stop = _stop(p, width, height);
     final surface = _surface(p, side, handednessScore),
         palmar = surface == 'palmar',

@@ -339,6 +339,7 @@ class _GestureLabScreenState extends State<GestureLabScreen>
       late final NcmStaticGestureRuntime created;
       final runtime = StaticGestureRuntimeApi(
         classifier: StaticTfliteClassifier(model: StaticTfliteModel.float32),
+        enableExtraGestures: true,
       );
       final transport = Platform.isAndroid
           ? AndroidNcmTransport(
@@ -1707,7 +1708,7 @@ class _ScopeNote extends StatelessWidget {
         Expanded(
           child: Text(
             'Full static runtime tester: dynamic-style two-hand tracking, '
-            'qualified FP32 TFLite classification, geometry checks and temporal '
+            'FP32 TFLite classification, six additional HaGRID commands and '
             'command latches. Commands are displayed only; this tester does not '
             'control product actions.',
             style: TextStyle(
@@ -1736,6 +1737,12 @@ IconData _gestureIcon(String? label) {
     'peace' => Icons.content_cut_rounded,
     'rock' => Icons.music_note_rounded,
     'stop_inverted' => Icons.front_hand_rounded,
+    'progress_bar_forward' => Icons.fast_forward_rounded,
+    'progress_bar_backward' => Icons.fast_rewind_rounded,
+    'increase_brightness' => Icons.brightness_high_rounded,
+    'decrease_brightness' => Icons.brightness_low_rounded,
+    'mute_unmute' => Icons.volume_off_rounded,
+    'stop_holder_movement' => Icons.stop_circle_outlined,
     'no_gesture' => Icons.blur_off_rounded,
     _ => Icons.sign_language_rounded,
   };

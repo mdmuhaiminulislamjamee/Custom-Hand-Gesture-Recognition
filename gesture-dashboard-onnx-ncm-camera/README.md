@@ -8,7 +8,7 @@
 
 Both October 27 bundles include the current 13-output model, 12 enabled commands, Open Palm −160°…−20°, Stop inverted −145°…−35°, and the same verified desktop snapshot. Native diagnostics and porting references are supplied; full native decision parity, native builds and physical-device acceptance remain app-team work. See [the handover build guide](handover_docs/mobile/BUILD.md) to create a new immutable pair. Previous deliveries remain available in their dated folders.
 
-This repository is the Windows reference implementation for twelve active static hand gestures, with a reserved legacy Dorsal output. It contains the browser dashboard, Python/FastAPI inference backend, USB-NCM/JLIP camera receiver, MediaPipe-to-ONNX pipeline, data-collection and model-qualification tools, and the assets needed to port the classifier to iOS and Android.
+This repository contains the browser dashboard, Python/FastAPI inference backend, USB-NCM camera receiver, and Flutter runtime. The active recognition paths support 18 static hand commands using the original classifier and a HaGRID pose extension.
 
 Current runtime model: **StopInvertedDirectionalFeedbackMLP**. It passed offline
 holdout/ONNX checks, but low-resolution live-camera validation is still pending.
@@ -92,7 +92,7 @@ The start script rebuilds the frontend on every launch, starts both processes in
 
 ## What the system does
 
-The application recognizes twelve approved hand gestures and maps them to demo actions. It emits `no_gesture` when the image does not contain a usable known command.
+The dashboard recognizes 18 hand commands and can apply them to uploaded demo media. The runtime emits `no_gesture` when the image does not contain a usable known command.
 
 ```text
 Development-board camera
@@ -251,7 +251,22 @@ The class order is fixed and must be identical on Windows, iOS, and any replacem
 | 11 | `rock` | Rock | Backup |
 | 12 | `stop_inverted` | Stop inverted | Return to main position |
 
-`no_gesture` is a rejection/feedback label, not a command output. It means no hand, an invalid hand, an unknown shape, an incompatible pose, or a candidate that has not passed temporal gates. The retired thumb-and-little-finger call sign belongs here.
+`no_gesture` indicates a rejected or unqualified pose. The table above describes the original classifier tensor. The runtime also recognizes these commands using the HaGRID pose model.
+
+| Command label | Pose in the upright camera image | Dashboard demo action |
+|---|---|---|
+| `progress_bar_forward` | HaGRID Gun (`three_gun`), thumb raised and two fingers pointing right | Seek forward 5 seconds |
+| `progress_bar_backward` | The mirror of Gun Right, with two fingers pointing left | Seek backward 5 seconds |
+| `increase_brightness` | HaGRID `three` with index, middle and ring pointing up | Increase media brightness by 10 percentage points |
+| `decrease_brightness` | `three` with those fingers pointing down, palm or back of the hand visible | Decrease media brightness by 10 percentage points |
+| `mute_unmute` | HaGRID `call` with thumb and little finger extended, at any screen angle | Toggle video audio |
+| `stop_holder_movement` | HaGRID `three3` with index, middle and little finger extended. Keep the palm axis within 70° of up. | Stop demo tracking at the current position |
+
+Both hands and both visible hand surfaces are supported by the pose rules. Metric landmarks can supply finger shape when camera projection hides the joints. Brightness commands accept both close and spread fingers and still require a clear up or down direction. The extra commands use the existing hand selection and require at least 180 ms of matching pose evidence before dispatch.
+
+Gun Right and Gun Left use the horizontal pointing band in the unmirrored camera image. A recognized Gun outside that band abstains. The original single-finger Left and Right poses still control movement. Retrain the seek and downward Three classifier with `python -m scripts.refine_extra_gestures --collect`; the training report includes the balanced mirrored Gun views.
+
+The desktop loads `models/gesture_extra_poses.json`. The Flutter tester enables the same model from `static_gesture_runtime/flutter/assets/models/` on phone and NCM input. Train the extension from [HaGRIDv2 landmarks](https://github.com/hukenovs/hagrid/#annotations) with `python -m scripts.train_extra_gestures --collect`. The dashboard's feedback and Model Lab continue to use the original ONNX label order.
 
 ### Direction and mirroring contract
 
@@ -615,8 +630,8 @@ Interactive launcher:
 Choose `1` for a PC webcam or `2` for the USB-NCM board. The batch file enables
 the `responsive` profile. The HUD reports processing time and the cumulative
 number of stale source frames replaced by newer ones.
-Both sources run the same twelve-command contract; Fist maps to Mute, Thumbs Down
-maps to Volume Down, and Open Palm accepts image XY −160° to −20°, inclusive.
+Both sources use the 18 commands above. Fist mutes, Thumbs Down reduces volume,
+and Open Palm accepts image XY −160° to −20°, inclusive.
 
 Direct PC-webcam commands:
 
@@ -745,12 +760,19 @@ $env:GESTURE_COLLECTION_DIR = "C:\GestureData"
 
 In **05 Data Collection**:
 
+Choose **Six new gestures** to capture the Progress Bar, Brightness, Call, and
+Stop Holder poses. The dashboard and standalone live camera share this
+collection. See [DATA_COLLECTION.md](DATA_COLLECTION.md) for the pose labels,
+capture controls, and storage path.
+
+For original commands and negatives:
+
 1. create/reuse an anonymous participant ID;
 2. follow the displayed label, view, hand, finger orientation, light, and distance prompt;
 3. capture, review the frozen image, and confirm or retake;
 4. collect 12 varied images per prompt (3 for each hand/orientation group on single-hand prompts);
 5. use **Go to no-gesture collection** or **Jump to a section** to focus on negatives;
-6. the full optional plan has 72 command prompts and 61 no-gesture prompts (1,596 images at 12 each); skip and revisit sections as needed;
+6. skip and revisit sections as needed;
 7. delete incorrect samples using the UI so both JPEG and JSON are removed together.
 
 The saved structure is:

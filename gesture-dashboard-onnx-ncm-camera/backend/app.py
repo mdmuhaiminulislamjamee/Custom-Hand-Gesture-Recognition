@@ -38,7 +38,7 @@ from .observability import RuntimeMetrics, configure_logging
 from .online_learning import OnlineLearningService
 from .runtime import InferenceStartLimiter
 from .storage import FeedbackRecord, FeedbackStore, artifact_status, load_metric_files
-from .data_collection import CollectionStore
+from .data_collection import CollectionBurst, CollectionStore
 from .model_lab import ModelLab
 from .video_lab import VideoLabStore, create_video_router
 
@@ -117,7 +117,9 @@ inference_start_limiter = InferenceStartLimiter(runtime_config.frame_interval_ms
 ncm_camera = NcmCameraClient(NcmCameraConfig.from_environment())
 action_history: deque[dict[str, Any]] = deque(maxlen=500)
 active_sessions: dict[str, RuntimeSession] = {}
+active_collection_bursts: dict[str, CollectionBurst] = {}
 collection_store = CollectionStore()
+extension_collection_store = CollectionStore(collection_store.root, extension=True)
 model_lab = ModelLab(collection_store.root)
 video_lab = VideoLabStore(collection_store.root / "videos")
 
@@ -503,8 +505,7 @@ class CollectionParticipantPayload(BaseModel):
     participant_id: str = Field(min_length=1, max_length=48)
 
 
-class CollectionSamplePayload(CollectionParticipantPayload):
-    token: str = Field(min_length=32, max_length=32)
+class CollectionCapturePayload(CollectionParticipantPayload):
     session_id: str = Field(min_length=1, max_length=48)
     step_id: str = Field(max_length=80)
     handedness: Literal["left", "right", "both", "none", "unspecified"] = "unspecified"
@@ -512,6 +513,14 @@ class CollectionSamplePayload(CollectionParticipantPayload):
     lighting: Literal["normal", "dim", "backlit"] = "normal"
     distance: Literal["near", "medium", "far"] = "medium"
     note: str = Field(default="", max_length=500)
+
+
+class CollectionSamplePayload(CollectionCapturePayload):
+    token: str = Field(min_length=32, max_length=32)
+
+
+class CollectionBurstPayload(CollectionCapturePayload):
+    camera_session_id: str = Field(min_length=1, max_length=48)
 
 
 class CollectionDeleteSelectedPayload(CollectionParticipantPayload):
@@ -594,14 +603,23 @@ def download_model_lab_candidate(request: Request, job_id: str):
     return FileResponse(path, media_type="application/octet-stream", filename=f"gesture-candidate-{job_id[:8]}.onnx")
 
 
+CollectionDataset = Literal["original", "extension"]
+
+
+def _collection_store_for(dataset: CollectionDataset):
+    return extension_collection_store if dataset == "extension" else collection_store
+
+
 @app.get("/api/collection")
-def collection_summary(request: Request, participant_id: str | None = None):
-    return _collection_call(request, collection_store.summary, participant_id=participant_id)
+def collection_summary(request: Request, participant_id: str | None = None,
+                       dataset: CollectionDataset = "original"):
+    return _collection_call(request, _collection_store_for(dataset).summary, participant_id=participant_id)
 
 
 @app.post("/api/collection/participants")
-def collection_participant(request: Request, payload: CollectionParticipantPayload):
-    return _collection_call(request, collection_store.add_participant, **payload.model_dump())
+def collection_participant(request: Request, payload: CollectionParticipantPayload,
+                           dataset: CollectionDataset = "original"):
+    return _collection_call(request, _collection_store_for(dataset).add_participant, **payload.model_dump())
 
 
 @app.post("/api/collection/preview")
@@ -609,15 +627,18 @@ async def collection_preview(
     request: Request,
     source: Literal["ncm", "webcam"] = "ncm",
     image: UploadFile | None = File(default=None),
+    dataset: CollectionDataset = "original",
 ):
+    store = _collection_store_for(dataset)
     if source == "ncm":
         if not ncm_camera.status()["connected"]:
             raise HTTPException(status_code=409, detail="Connect the board camera before capturing.")
-        return _collection_call(request, collection_store.freeze)
-    return await _uploaded_collection_preview(request, image, source)
+        return _collection_call(request, store.freeze, frames_from=collection_store)
+    return await _uploaded_collection_preview(request, image, source, store)
 
 
-async def _uploaded_collection_preview(request: Request, image: UploadFile | None, source: str):
+async def _uploaded_collection_preview(request: Request, image: UploadFile | None,
+                                       source: str, store: CollectionStore):
     _lab_origin(request)
     if image is None:
         raise HTTPException(status_code=400, detail="An image is required.")
@@ -651,7 +672,7 @@ async def _uploaded_collection_preview(request: Request, image: UploadFile | Non
     runtime_metrics.record_frame(result)
     return _collection_call(
         request,
-        collection_store.freeze_bytes,
+        store.freeze_bytes,
         frame_id=time.time_ns(),
         jpeg=content,
         result=result,
@@ -661,31 +682,62 @@ async def _uploaded_collection_preview(request: Request, image: UploadFile | Non
 
 @app.post("/api/collection/image-preview")
 async def collection_image_preview(request: Request, image: UploadFile = File(...),
-                                   source: Literal["ncm", "webcam"] = "webcam"):
+                                   source: Literal["ncm", "webcam"] = "webcam",
+                                   dataset: CollectionDataset = "original"):
     """Freeze an imported photo without requiring a connected camera."""
-    return await _uploaded_collection_preview(request, image, source)
+    return await _uploaded_collection_preview(request, image, source, _collection_store_for(dataset))
 
 
 @app.post("/api/collection/samples")
-def collection_sample(request: Request, payload: CollectionSamplePayload):
-    return _collection_call(request, collection_store.save, **payload.model_dump())
+def collection_sample(request: Request, payload: CollectionSamplePayload,
+                      dataset: CollectionDataset = "original"):
+    return _collection_call(request, _collection_store_for(dataset).save, **payload.model_dump())
+
+
+@app.post("/api/collection/burst")
+async def collection_burst(request: Request, payload: CollectionBurstPayload):
+    _lab_origin(request)
+    session_id = payload.camera_session_id
+    store = extension_collection_store
+    settings = payload.model_dump(exclude={"camera_session_id"})
+    target = await asyncio.to_thread(_collection_call, request, store.sample_target, **settings)
+    if session_id not in active_sessions:
+        raise HTTPException(status_code=409, detail="Connect the camera before starting a burst.")
+    if session_id in active_collection_bursts:
+        raise HTTPException(status_code=409, detail="This camera already has a burst in progress.")
+    burst = CollectionBurst("ncm" if session_id.startswith("ncm-session-") else "webcam")
+    active_collection_bursts[session_id] = burst
+    try:
+        while not burst.finished:
+            if await request.is_disconnected():
+                return Response(status_code=204)
+            if session_id not in active_sessions:
+                raise HTTPException(status_code=409, detail="Camera disconnected during the burst.")
+            await asyncio.sleep(0.10)
+        if await request.is_disconnected():
+            return Response(status_code=204)
+        return await asyncio.to_thread(_collection_call, request, store.save_burst, burst=burst, target=target)
+    finally:
+        active_collection_bursts.pop(session_id, None)
 
 
 @app.get("/api/collection/samples")
-def collection_samples(request: Request, participant_id: str, step_id: str | None = None):
+def collection_samples(request: Request, participant_id: str, step_id: str | None = None,
+                       dataset: CollectionDataset = "original"):
     return _collection_call(
         request,
-        collection_store.list_samples,
+        _collection_store_for(dataset).list_samples,
         participant_id=participant_id,
         step_id=step_id,
     )
 
 
 @app.get("/api/collection/image")
-def collection_image(request: Request, participant_id: str, sample_ref: str):
+def collection_image(request: Request, participant_id: str, sample_ref: str,
+                     dataset: CollectionDataset = "original"):
     image = _collection_call(
         request,
-        collection_store.sample_image,
+        _collection_store_for(dataset).sample_image,
         participant_id=participant_id,
         sample_ref=sample_ref,
     )
@@ -693,13 +745,15 @@ def collection_image(request: Request, participant_id: str, sample_ref: str):
 
 
 @app.post("/api/collection/samples/delete-selected")
-def collection_delete_selected(request: Request, payload: CollectionDeleteSelectedPayload):
-    return _collection_call(request, collection_store.delete_selected, **payload.model_dump())
+def collection_delete_selected(request: Request, payload: CollectionDeleteSelectedPayload,
+                               dataset: CollectionDataset = "original"):
+    return _collection_call(request, _collection_store_for(dataset).delete_selected, **payload.model_dump())
 
 
 @app.post("/api/collection/samples/delete-last")
-def collection_delete_last(request: Request, payload: CollectionParticipantPayload):
-    return _collection_call(request, collection_store.delete_last, **payload.model_dump())
+def collection_delete_last(request: Request, payload: CollectionParticipantPayload,
+                           dataset: CollectionDataset = "original"):
+    return _collection_call(request, _collection_store_for(dataset).delete_last, **payload.model_dump())
 
 
 @app.post("/api/feedback")
@@ -817,6 +871,7 @@ async def live_socket(websocket: WebSocket) -> None:
     active_sessions[session_id] = session
     runtime_metrics.session_opened()
     selected_model: str | None = None
+    burst_frame_id = 0
     await websocket.send_json({
         "type": "hello",
         "session_id": session_id,
@@ -836,6 +891,7 @@ async def live_socket(websocket: WebSocket) -> None:
                         "message": "Camera frame exceeds the configured size limit.",
                     })
                     continue
+                burst = active_collection_bursts.get(session_id)
                 try:
                     result = await _process_frame_with_limit(
                         frame, session, selected_model
@@ -849,6 +905,9 @@ async def live_socket(websocket: WebSocket) -> None:
                     })
                     continue
                 runtime_metrics.record_frame(result)
+                if burst is not None:
+                    burst_frame_id += 1
+                    burst.observe(burst_frame_id, frame, result)
                 if result.get("runtime_action") not in {None, "Wait / No Action"}:
                     action_history.append({
                         "created_at_utc": datetime.now(timezone.utc).isoformat(),
@@ -943,6 +1002,7 @@ async def ncm_live_socket(websocket: WebSocket) -> None:
                 await asyncio.sleep(0.1)
                 continue
             last_frame_id = frame_id
+            burst = active_collection_bursts.get(session_id)
             try:
                 result = await _process_frame_with_limit(
                     frame,
@@ -963,6 +1023,8 @@ async def ncm_live_socket(websocket: WebSocket) -> None:
             result["ncm_camera"] = camera_status
             result["ncm_frame_id"] = frame_id
             collection_store.observe(frame_id, frame, result)
+            if burst is not None:
+                burst.observe(frame_id, frame, result)
             runtime_metrics.record_frame(result)
             if result.get("runtime_action") not in {None, "Wait / No Action"}:
                 action_history.append({

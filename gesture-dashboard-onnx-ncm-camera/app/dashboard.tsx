@@ -15,9 +15,23 @@ import NcmHandPreview from './ncm-hand-preview';
 
 const API_URL = process.env.NEXT_PUBLIC_GESTURE_API_URL ?? 'http://127.0.0.1:8200';
 const WS_URL = API_URL.replace(/^http/, 'ws');
-const DEFAULT_CLASSES = [
+const BASE_CLASSES = [
   'left', 'right', 'up', 'down', 'open_palm', 'like', 'ok', 'fist', 'thumb_down', 'peace', 'rock', 'stop_inverted',
 ];
+const EXTRA_ACTIONS = {
+  progress_bar_forward: 'Progress Bar Forward',
+  progress_bar_backward: 'Progress Bar Backward',
+  increase_brightness: 'Increase Brightness',
+  decrease_brightness: 'Decrease Brightness',
+  mute_unmute: 'Mute / Unmute',
+  stop_holder_movement: 'Stop Holder Movement',
+};
+const DEFAULT_CLASSES = [...BASE_CLASSES, ...Object.keys(EXTRA_ACTIONS)];
+const POSE_NAMES: Record<string, string> = {
+  progress_bar_forward: 'HaGRID Gun Right',
+  progress_bar_backward: 'HaGRID Gun Left',
+  decrease_brightness: 'Three Fingers Down',
+};
 const DEFAULT_ACTIONS: Record<string, string> = {
   left: 'Move Left',
   right: 'Move Right',
@@ -31,6 +45,7 @@ const DEFAULT_ACTIONS: Record<string, string> = {
   peace: 'Turn 90 Degrees',
   rock: 'Backup',
   stop_inverted: 'Return to main position',
+  ...EXTRA_ACTIONS,
 };
 const DEMO_COMMANDS: Record<string, string> = {
   left: 'MOVE_LEFT',
@@ -45,6 +60,12 @@ const DEMO_COMMANDS: Record<string, string> = {
   peace: 'TURN_90',
   rock: 'BACKUP',
   stop_inverted: 'RETURN_HOME',
+  progress_bar_forward: 'SEEK_FORWARD',
+  progress_bar_backward: 'SEEK_BACKWARD',
+  increase_brightness: 'INCREASE_BRIGHTNESS',
+  decrease_brightness: 'DECREASE_BRIGHTNESS',
+  mute_unmute: 'TOGGLE_MUTE',
+  stop_holder_movement: 'STOP_HOLDER_MOVEMENT',
 };
 const CANONICAL_CLASS_SET = new Set(DEFAULT_CLASSES);
 
@@ -301,6 +322,7 @@ export default function Dashboard() {
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraSource, setCameraSource] = useState<CameraSource>('ncm');
   const [activeCameraSource, setActiveCameraSource] = useState<CameraSource | null>(null);
+  const [cameraSessionId, setCameraSessionId] = useState<string | null>(null);
   const [webcamStream, setWebcamStream] = useState<MediaStream | null>(null);
   const [webcamDetails, setWebcamDetails] = useState('Browser webcam has not been started yet.');
   const [cameraFps, setCameraFps] = useState<number | null>(null);
@@ -327,6 +349,7 @@ export default function Dashboard() {
   const [imagePreviewActive, setImagePreviewActive] = useState(true);
   const [demoMuted, setDemoMuted] = useState(false);
   const [demoVolume, setDemoVolume] = useState(1);
+  const [demoBrightness, setDemoBrightness] = useState(100);
 
   const demoVideoRef = useRef<HTMLVideoElement | null>(null);
   const demoImageRef = useRef<HTMLImageElement | null>(null);
@@ -346,6 +369,7 @@ export default function Dashboard() {
   const executeDemoPredictionRef = useRef<(message: Prediction) => void>(() => undefined);
   const demoVideoAssetRef = useRef<DemoMediaAsset | null>(null);
   const demoTransformRef = useRef<VideoTransform>({ x: 0, y: 0, scale: 1, rotation: 0 });
+  const demoBrightnessRef = useRef(100);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordingChunksRef = useRef<Blob[]>([]);
   const lastExecutedGestureRef = useRef<string | null>(null);
@@ -362,7 +386,7 @@ export default function Dashboard() {
   const actionMap = DEFAULT_ACTIONS;
   const feedbackLabels = useMemo(() => {
     const configured = health?.config.feedback_labels;
-    if (!configured?.length) return [...DEFAULT_CLASSES, 'no_gesture'];
+    if (!configured?.length) return [...BASE_CLASSES, 'no_gesture'];
     const normalized = configured
       .map((label) => label === 'no_gesture' ? label : canonicalGesture(label))
       .filter((label): label is string => Boolean(label));
@@ -379,7 +403,9 @@ export default function Dashboard() {
   const runtimeSummary = health?.runtime_metrics;
   const onlineLearning = health?.online_learning;
   const runtimeGesture = canonicalGesture(prediction.runtime_prediction);
+  const runtimePoseName = runtimeGesture ? POSE_NAMES[runtimeGesture] ?? humanize(runtimeGesture) : humanize(runtimeGesture);
   const feedbackPrediction = runtimeGesture ?? (prediction.runtime_prediction === 'no_gesture' ? 'no_gesture' : undefined);
+  const extraPosePrediction = runtimeGesture != null && Object.hasOwn(EXTRA_ACTIONS, runtimeGesture);
   const mappedLabel = (runtimeGesture ? actionMap[runtimeGesture] : undefined)
     ?? 'Waiting for prediction';
   const timing = prediction.timing;
@@ -552,6 +578,7 @@ export default function Dashboard() {
     }
     activeCameraSourceRef.current = null;
     setActiveCameraSource(null);
+    setCameraSessionId(null);
     setCameraActive(false);
     setCameraFps(null);
     setConnection('offline');
@@ -611,7 +638,9 @@ export default function Dashboard() {
       };
       socket.onmessage = (event) => {
         const message = JSON.parse(event.data);
-        if (message.type === 'prediction') {
+        if (message.type === 'hello') {
+          if (socketRef.current === socket) setCameraSessionId(message.session_id);
+        } else if (message.type === 'prediction') {
           handlePrediction(message);
           setCameraFps(message.camera_fps ?? null);
           if (message.ncm_camera) setNcmStatus(message.ncm_camera);
@@ -638,6 +667,7 @@ export default function Dashboard() {
         socketRef.current = null;
         activeCameraSourceRef.current = null;
         setActiveCameraSource(null);
+        setCameraSessionId(null);
         cameraStartPendingRef.current = false;
         setConnection('offline');
         setCameraActive(false);
@@ -713,7 +743,9 @@ export default function Dashboard() {
       };
       socket.onmessage = (event) => {
         const message = JSON.parse(event.data);
-        if (message.type === 'prediction') {
+        if (message.type === 'hello') {
+          if (socketRef.current === socket) setCameraSessionId(message.session_id);
+        } else if (message.type === 'prediction') {
           webcamFramePendingRef.current = false;
           handlePrediction(message);
           setCameraFps(message.actual_fps ?? settings?.frameRate ?? targetFps);
@@ -742,6 +774,7 @@ export default function Dashboard() {
         setWebcamStream(null);
         activeCameraSourceRef.current = null;
         setActiveCameraSource(null);
+        setCameraSessionId(null);
         cameraStartPendingRef.current = false;
         setConnection('offline');
         setCameraActive(false);
@@ -840,6 +873,11 @@ export default function Dashboard() {
     setDemoTransform(next);
   };
 
+  const updateDemoBrightness = (value: number) => {
+    demoBrightnessRef.current = value;
+    setDemoBrightness(value);
+  };
+
   const drawDemoRecordingFrame = () => {
     const canvas = demoRecordingCanvasRef.current;
     const asset = demoVideoAssetRef.current;
@@ -867,6 +905,9 @@ export default function Dashboard() {
     );
     context.rotate(rotation * Math.PI / 180);
     context.scale(scale, scale);
+    if (demoBrightnessRef.current !== 100) {
+      context.filter = `brightness(${demoBrightnessRef.current}%)`;
+    }
     context.drawImage(source, -drawWidth / 2, -drawHeight / 2, drawWidth, drawHeight);
     context.restore();
     context.strokeStyle = 'rgba(73, 217, 209, .72)';
@@ -998,6 +1039,33 @@ export default function Dashboard() {
             toastLabel = `VOLUME ${Math.round(nextVolume * 100)}%`;
           }
           break;
+        case 'SEEK_FORWARD':
+        case 'SEEK_BACKWARD': {
+          if (!targetVideo || !Number.isFinite(targetVideo.duration)) {
+            throw new Error('Load a video with a seekable timeline first.');
+          }
+          const seconds = command === 'SEEK_FORWARD' ? 5 : -5;
+          targetVideo.currentTime = Math.min(targetVideo.duration,
+            Math.max(0, targetVideo.currentTime + seconds));
+          detail = `Video moved to ${targetVideo.currentTime.toFixed(1)} seconds.`;
+          break;
+        }
+        case 'INCREASE_BRIGHTNESS':
+        case 'DECREASE_BRIGHTNESS': {
+          const change = command === 'INCREASE_BRIGHTNESS' ? 10 : -10;
+          const brightness = Math.min(200, Math.max(20, demoBrightnessRef.current + change));
+          updateDemoBrightness(brightness);
+          detail = `Media brightness set to ${brightness}%.`;
+          toastLabel = `BRIGHTNESS ${brightness}%`;
+          break;
+        }
+        case 'TOGGLE_MUTE':
+          if (!targetVideo) throw new Error('The uploaded image has no audio track.');
+          targetVideo.muted = !targetVideo.muted;
+          setDemoMuted(targetVideo.muted);
+          detail = targetVideo.muted ? 'Uploaded video muted.' : 'Uploaded video unmuted.';
+          toastLabel = targetVideo.muted ? 'AUDIO MUTED' : 'AUDIO UNMUTED';
+          break;
         case 'MOVE_UP':
           updateDemoTransform((current) => ({ ...current, y: Math.max(-24, current.y - 8) }));
           detail = 'Video target moved up.';
@@ -1043,6 +1111,11 @@ export default function Dashboard() {
           setImagePreviewActive(true);
           detail = 'Target returned to its default position and object tracking was cleared.';
           toastLabel = 'RETURNED TO DEFAULT POSITION';
+          break;
+        case 'STOP_HOLDER_MOVEMENT':
+          setObjectTrackingEnabled(false);
+          detail = 'Holder movement stopped at the current position.';
+          toastLabel = 'HOLDER STOPPED';
           break;
         default:
           return;
@@ -1133,6 +1206,7 @@ export default function Dashboard() {
       setImagePreviewActive(true);
       setDemoMuted(false);
       setDemoVolume(1);
+      updateDemoBrightness(100);
       setRecordingDownloadUrl((current) => {
         if (current) URL.revokeObjectURL(current);
         return null;
@@ -1157,6 +1231,7 @@ export default function Dashboard() {
     setImagePreviewActive(true);
     setDemoMuted(false);
     setDemoVolume(1);
+    updateDemoBrightness(100);
     setRecordingDownloadUrl((current) => {
       if (current) URL.revokeObjectURL(current);
       return null;
@@ -1193,6 +1268,7 @@ export default function Dashboard() {
   };
 
   const submitFeedback = async () => {
+    if (extraPosePrediction) return;
     setFeedbackMessage(learningMode === 'audit' ? 'Saving reviewed sample…' : 'Validating a guarded online update…');
     try {
       if (prediction.ncm_frame_id != null) {
@@ -1295,6 +1371,7 @@ export default function Dashboard() {
           api={API_URL}
           active={activeTab === 'data_collection'}
           connected={cameraActive && activeCameraSource === cameraSource}
+          cameraSessionId={cameraSessionId}
           ready={serverReady}
           streamRevision={streamRevision}
           liveLandmarks={prediction.landmarks}
@@ -1401,13 +1478,15 @@ export default function Dashboard() {
                         if (mediaRecorderRef.current?.state === 'recording') stopDemoRecording();
                         setDemoVideoMessage('The uploaded video reached the end. Replay it or upload another clip.');
                       }}
-                      style={{ transform: `translate(${demoTransform.x}%, ${demoTransform.y}%) rotate(${demoTransform.rotation}deg) scale(${demoTransform.scale})` }}
+                      style={{ transform: `translate(${demoTransform.x}%, ${demoTransform.y}%) rotate(${demoTransform.rotation}deg) scale(${demoTransform.scale})`,
+                        filter: demoBrightness === 100 ? undefined : `brightness(${demoBrightness}%)` }}
                     /> : <img
                       ref={demoImageRef}
                       src={demoVideo.url}
                       alt="Uploaded gesture action target"
                       className={`demo-target-media demo-target-image ${imagePreviewActive ? '' : 'preview-paused'}`}
-                      style={{ transform: `translate(${demoTransform.x}%, ${demoTransform.y}%) rotate(${demoTransform.rotation}deg) scale(${demoTransform.scale})` }}
+                      style={{ transform: `translate(${demoTransform.x}%, ${demoTransform.y}%) rotate(${demoTransform.rotation}deg) scale(${demoTransform.scale})`,
+                        filter: demoBrightness === 100 ? undefined : `brightness(${demoBrightness}%)` }}
                     />}
                 </div>}
                 {cameraActive && cameraSource === 'ncm' && <NcmHandPreview key={streamRevision} frame={prediction} />}
@@ -1416,7 +1495,7 @@ export default function Dashboard() {
                 {demoVideo && <div className="demo-live-action" aria-live="polite">
                   <span>CONFIRMED LIVE ACTION</span>
                   <strong>{prediction.runtime_action && prediction.runtime_action !== 'Wait / No Action' ? mappedLabel : 'Wait / No Action'}</strong>
-                  <small>{humanize(runtimeGesture)} · {percent(prediction.confidence)}</small>
+                  <small>{runtimePoseName} · {percent(prediction.confidence)}</small>
                 </div>}
                 {demoVideo && <div className="demo-state-badges">
                   {demoRecording && <span className="recording-badge"><i /> REC</span>}
@@ -1456,7 +1535,7 @@ export default function Dashboard() {
                   <div><span>ACTION DISPATCH</span><strong>{demoEvents[0]?.command.replaceAll('_', ' ') ?? 'WAITING'}</strong></div>
                   <div className="demo-console-buttons">
                     {recordingDownloadUrl && <a href={recordingDownloadUrl} download="gesture-action-demo.webm">Download recording</a>}
-                    <button type="button" onClick={() => { updateDemoTransform(() => ({ x: 0, y: 0, scale: 1, rotation: 0 })); setObjectTrackingEnabled(false); setImagePreviewActive(true); if (demoVideoRef.current) { demoVideoRef.current.muted = false; demoVideoRef.current.volume = 1; } setDemoMuted(false); setDemoVolume(1); }}>Reset media</button>
+                    <button type="button" onClick={() => { updateDemoTransform(() => ({ x: 0, y: 0, scale: 1, rotation: 0 })); setObjectTrackingEnabled(false); setImagePreviewActive(true); if (demoVideoRef.current) { demoVideoRef.current.muted = false; demoVideoRef.current.volume = 1; } setDemoMuted(false); setDemoVolume(1); updateDemoBrightness(100); }}>Reset media</button>
                   </div>
                 </div>
                 <div className="demo-event-list">
@@ -1477,13 +1556,13 @@ export default function Dashboard() {
                 <span>Keep the whole hand visible. Open Palm accepts image XY −160° to −20° (up ±70°). Stop inverted accepts −145° to −35° (up ±55°). Endpoints are included; outside each range it is no gesture.</span>
               </article>
               <article className="result-card accent-mint">
-                <p>RUNTIME PREDICTION</p><strong>{humanize(runtimeGesture)}</strong>
+                <p>RUNTIME PREDICTION</p><strong>{runtimePoseName}</strong>
                 <span>{prediction.message ?? `${percent(prediction.confidence)} confidence · ${prediction.stable_frames ?? 0}/${stableRequired} stable`}</span>
               </article>
               <article className="result-card label-card" aria-live="polite">
                 <p>LABEL</p><strong>{mappedLabel}</strong>
                 <span>{prediction.runtime_prediction
-                  ? `Mapped from ${humanize(runtimeGesture)}`
+                  ? `Mapped from ${runtimePoseName}`
                   : 'The mapped action will appear after prediction.'}</span>
               </article>
               <article className="result-card accent-orange">
@@ -1566,7 +1645,7 @@ export default function Dashboard() {
 
             <article className="panel class-map">
               <div className="panel-header"><div>COMMAND TAXONOMY</div><span>{classNames.length} CLASSES</span></div>
-              <div className="class-map-grid">{classNames.map((name) => <div key={name}><span>{humanize(name)}</span><strong>{actionMap[name]}</strong></div>)}</div>
+              <div className="class-map-grid">{classNames.map((name) => <div key={name}><span>{POSE_NAMES[name] ?? humanize(name)}</span><strong>{actionMap[name]}</strong></div>)}</div>
             </article>
           </div>
         </>}
@@ -1629,7 +1708,8 @@ export default function Dashboard() {
                 </select></label>
                 <label>Reviewer note<textarea value={feedbackNote} onChange={(event) => setFeedbackNote(event.target.value)} placeholder="Describe lighting, angle, occlusion, or the confusion you observed." rows={4} /></label>
                 <div className="form-details"><span>Prediction: {humanize(feedbackPrediction)}</span><span>Snapshot: {snapshotReady ? 'ready' : 'not captured'}</span><span>76-D features: {prediction.feature_vector?.length === 76 ? 'ready' : 'not available'}</span><span>Camera: {cameraActive ? 'running' : 'offline'}</span></div>
-                <button className="primary-button wide" type="button" onClick={submitFeedback} disabled={!prediction.runtime_prediction}>{learningMode === 'safe' ? 'Confirm feedback & safely learn' : 'Save reviewed feedback only'}</button>
+                <button className="primary-button wide" type="button" onClick={submitFeedback} disabled={!prediction.runtime_prediction || extraPosePrediction}>{learningMode === 'safe' ? 'Confirm feedback & safely learn' : 'Save reviewed feedback only'}</button>
+                {extraPosePrediction && <p className="form-message">This form reviews the 12 original gestures. Show one of those poses to save training feedback.</p>}
                 {feedbackMessage && <p className="form-message">{feedbackMessage}</p>}
               </div>
             </article>

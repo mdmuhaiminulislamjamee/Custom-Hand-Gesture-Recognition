@@ -85,7 +85,7 @@ void main() {
       'all twelve single-hand commands preserve strong/ordinary confirmation and duplicate latches',
       () async {
     for (final side in StaticPhysicalHand.values) {
-      for (final label in staticGestureActions.keys) {
+      for (final label in staticGestureLabels.where(staticGestureActions.containsKey)) {
         for (final strong in [false, true]) {
           final probabilities = List<double>.filled(13, 0);
           final index = staticGestureLabels.indexOf(label);
@@ -406,8 +406,8 @@ void main() {
     await runtime.close();
   });
 
-  test('all twelve command mappings remain enabled and dorsal is absent', () {
-    expect(staticGestureActions.length, 12);
+  test('all eighteen command mappings are enabled and dorsal is absent', () {
+    expect(staticGestureActions.length, 18);
     expect(staticGestureActions.containsKey('dorsal'), isFalse);
     expect(staticGestureActions['peace'], 'Turn 90 Degrees');
     expect(staticGestureActions['stop_inverted'], 'Return to main position');

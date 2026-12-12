@@ -1,5 +1,57 @@
 # Collecting images for the next model
 
+## Six new gestures
+
+In **05 Data Collection**, choose **Six new gestures** in **Collection dataset**.
+Create or select the participant, then choose the **Gesture**, **Hand surface**,
+physical hand, and finger angle. Capture a frame or upload a photo. Check that the
+image matches the prompt before choosing **Confirm label & save image**. The
+selected label and conditions stay selected until you change them.
+
+Choose **Burst capture (30)** or press **B** with the camera connected to save
+up to 30 distinct photos in one pass. Hold the selected pose and gently vary
+its position while keeping the same hand, surface, and finger angle. Burst
+capture samples frames with a tracked hand for up to 15 seconds, then saves the
+photos together. Review them in **Saved images for this section**. Use the
+single-image workflow to keep cases where the hand detector misses.
+
+| Live-camera key | Collection label | Pose |
+|---|---|---|
+| 1 | `progress_bar_forward` | HaGRID Gun, thumb raised and index/middle toward the right edge of the unmirrored preview |
+| 2 | `progress_bar_backward` | HaGRID Gun, thumb raised and index/middle toward the left edge |
+| 3 | `increase_brightness` | HaGRID Three, index/middle/ring up |
+| 4 | `decrease_brightness` | HaGRID Three, index/middle/ring down |
+| 5 | `mute_unmute` | HaGRID Call, thumb and little finger extended |
+| 6 | `stop_holder_movement` | HaGRID Three3, index/middle/little extended with the Open Palm angle range |
+
+Use both hands separately and collect each pose with the palm and the back of
+the hand visible. Vary fingertip tilt toward and away from the camera for each
+surface. For Brightness, include close and spread fingers. For Call, vary the
+wrist angle and direction. Use the original Left, Right, Up and Down prompts
+for single-index poses.
+
+To collect with the standalone Python live camera, run this in PowerShell from
+the project folder. Use the same participant ID as in the dashboard.
+
+```powershell
+.\run_live_camera.bat --collect-extension person-001
+```
+
+Choose the webcam or NCM board camera. Use **1–6** or **Tab** to choose a
+gesture, **V** for hand surface, **J** for left or right hand, and **T** for
+finger tilt. Press **Space** to save the frame with the displayed label and
+conditions. Press **B** for the same 30-frame burst, or press **B** again during
+capture to discard that burst. The terminal prints the pose instructions when
+you select a target.
+
+Both tools save the original images and reviewed JSON labels under
+`D:\Data-Collection\gesture-extension` by default. Use the same
+`GESTURE_COLLECTION_DIR` for both tools if you set a custom root. The dashboard
+can review and delete photos saved from either tool. These captures are for a
+future extension training run. Model Training uses the original dataset.
+
+## Original command collection
+
 Open Palm positives must stay within source-image XY −160° to −20°, inclusive
 (upright −90°, tilted at most 70° toward either side). Stop inverted keeps
 XY −145° to −35°, inclusive (up ±55°). Open-hand poses beyond their respective
@@ -22,7 +74,7 @@ review and confirm its label exactly as for a captured image. Imported images
 are converted to a JPEG without overlays before analysis; the saved JPEG and
 diagnostics describe that same frame.
 
-There are 135 prompts: 72 commands and 63 `no_gesture` cases. A complete optional pass is 1,620 photos. Skip sections you cannot complete now and revisit them later. Vary people, both hands, sessions, backgrounds and conditions. Move naturally between photos; near-identical frames do not replace genuine variation. Straight touching index/middle fingers can be Peace and are retained as context review, excluded from negative hand-classifier fitting. Positive Fist images marked fingers-away are excluded pending orientation review.
+The original dataset has 72 command prompts and 64 `no_gesture` prompts. Skip sections you cannot complete now and revisit them later. Vary people, both hands, sessions, backgrounds and conditions. Move naturally between photos to capture useful variation. Straight touching index/middle fingers with the thumb tucked can be Peace and are retained as context review, excluded from negative hand-classifier fitting. Positive Fist images marked fingers-away are excluded pending orientation review.
 
 Collect Fist with both hands and genuine camera/wrist-angle variation while
 the closed hand stays at or above horizontal. Up-left and up-right are valid;
@@ -32,9 +84,11 @@ Review older downward-positive Fist captures before including them in training. 
 toward either side, with the palm surface visible. Palms outside image XY −160°
 to −20° belong in reviewed `no_gesture` hard-negative coverage so they cannot
 enable object tracking. Collect upright and rotated Fists with both hands.
-Capture opposite-facing closed fists, partly bent open hands, and the retired
-thumb-and-little sign as `no_gesture` negatives. Opposite-facing fist examples
-remain context-only because static 2-D landmarks can be ambiguous.
+Capture opposite-facing closed fists and the distinct partly bent hand shapes
+described by the `no_gesture` prompts. Opposite-facing fist examples remain
+context-only because static 2-D landmarks can be ambiguous. Older samples from
+the thumb-and-little, generic three-finger, and one-finger-curled Dorsal prompts
+remain on disk for review and are excluded from training.
 
 ## Video Lab
 
@@ -104,9 +158,13 @@ taxonomy; use Model Training for the twelve-command workflow.
 
 ## Hand-only recognition
 
-Dorsal is a hard negative at every angle, distance, body position and background. Use the Dorsal hard-negative prompts for both hands, including against clothing. No positive Dorsal prompts remain. Reviewed legacy Dorsal images keep their original files and provenance; the dataset reader maps their training labels to `no_gesture`. Model Lab also maps public Dorsal rows to rejection before balancing or evaluation.
+The Dorsal hard-negative prompts use four extended fingers outside the
+Stop inverted angle range. The separate Brightness Down prompt uses the index,
+middle, and ring fingers with the little finger folded, including back-of-hand
+views. Reviewed legacy Dorsal images retain their files and provenance. Model
+Lab maps the retired Dorsal label to rejection before balancing or evaluation.
 
-A relaxed hand that exactly matches a command may qualify because body posture no longer distinguishes intent. Review such frames carefully; do not train identical single-hand features with contradictory positive/negative labels. The existing context-only collection IDs are retained for older data. Dorsal with the body cropped belongs in the no-gesture Dorsal collection.
+A relaxed hand that exactly matches a command may qualify because body posture no longer distinguishes intent. Review such frames carefully and keep ambiguous examples out of classifier training. For the cropped Dorsal prompt, use the same four-finger pose and angle range as the other Dorsal negatives.
 
 The unmirrored board camera retains its calibration: image-right is **Left**, image-left is **Right**, image-up is **Up**. Follow the written instructions; do not reverse labels to match an incorrect prediction.
 
@@ -134,7 +192,8 @@ Collect with participants' permission. Use anonymous IDs; images can still conta
 
 ## Future retraining
 
-Give the entire `Data-Collection` folder for retraining. Saving images does **not** train, change ONNX weights, or invoke Feedback/Safe Learn.
+Give the matching dataset folder, including its `dataset.json` and participant
+folders, for a future training run. Saving images only adds reviewed samples.
 
 Audit without training:
 

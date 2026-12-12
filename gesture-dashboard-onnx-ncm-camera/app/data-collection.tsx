@@ -5,6 +5,7 @@ import { validPlaneAngles, type PlaneAngles } from './landmark-angles';
 
 type Handedness = 'left' | 'right';
 type FingerOrientation = 'toward_camera' | 'away_from_camera';
+type CollectionDataset = 'original' | 'extension';
 export type CameraSource = 'ncm' | 'webcam';
 type Step = { id: string; label: string; title: string; view: string; instruction: string; variation: string; group: string; hand_mode: 'single' | 'both' | 'none'; training_use: 'hand_classifier' | 'context_only' | 'detector_only'; target: number; per_hand_target: number | null; per_orientation_target: number | null; allowed_orientations?: FingerOrientation[] };
 type HandCounts = { left?: number; right?: number; both?: number; none?: number; unspecified?: number };
@@ -17,6 +18,7 @@ type Props = {
   api: string;
   active: boolean;
   connected: boolean;
+  cameraSessionId: string | null;
   ready: boolean;
   streamRevision: number;
   liveLandmarks?: number[][];
@@ -42,6 +44,8 @@ const viewLabels: Record<string, string> = {
   roll_left: 'Tilt wrist left',
   roll_right: 'Tilt wrist right',
   casual: 'Natural / casual',
+  palm_side: 'Palm side',
+  back_of_hand: 'Back of hand',
   background: 'Empty background',
   face_ear: 'Face and ear only',
   middle_finger: 'Middle finger only',
@@ -86,7 +90,7 @@ const preferredCombination = (summary: Summary, step: Step | undefined): { hand:
   }
   return { hand: 'right', orientation: 'toward_camera' };
 };
-const arrows: Record<string, string> = { left: '←', right: '→', up: '↑', down: '↓', open_palm: '✋', like: '👍', ok: '👌', fist: '✊', thumb_down: '👎', peace: '✌', rock: '🤘', no_gesture: '○' };
+const arrows: Record<string, string> = { left: '←', right: '→', up: '↑', down: '↓', open_palm: '✋', like: '👍', ok: '👌', fist: '✊', thumb_down: '👎', peace: '✌', rock: '🤘', no_gesture: '○', progress_bar_forward: '→', progress_bar_backward: '←', increase_brightness: '↑', decrease_brightness: '↓', mute_unmute: '🤙', stop_holder_movement: '■' };
 type GestureGuide = { src?: string; symbol?: string; alt: string };
 const gestureGuides: Record<string, GestureGuide> = {
   left: { src: '/gesture-guides/index-only.png', alt: 'Index finger pointing toward your left' },
@@ -108,7 +112,6 @@ const negativeGuides: Record<string, GestureGuide> = {
   ring_finger: { src: '/gesture-guides/ring-finger-negative.png', alt: 'Only the ring finger raised; this is not a command' },
   little_finger: { src: '/gesture-guides/little-finger-negative.png', alt: 'Only the little finger raised; this is not a command' },
   relaxed_hand: { src: '/gesture-guides/relaxed-hand-negative.png', alt: 'Relaxed loosely curled hand; this is not a command' },
-  thumb_little_sign: { symbol: '🤙', alt: 'Thumb and little finger extended; this is not a command' },
   partial_fist: { symbol: '○', alt: 'Four fingers partly raised or bent; this is not a closed fist command' },
   downward_fist: { symbol: '✊', alt: 'Closed fist tilted below horizontal, toward either lower side; this is not a command' },
 };
@@ -191,16 +194,22 @@ function WebcamPreview({ stream }: { stream: MediaStream | null }) {
   return <video ref={videoRef} autoPlay muted playsInline aria-label="Live unmirrored PC webcam for data collection" />;
 }
 
-export default function DataCollection({
-  api, active, connected, ready, streamRevision, liveLandmarks, livePlaneAngles, cameraSource,
-  webcamStream, captureWebcamFrame, setCameraSource, toggleCamera,
-}: Props) {
+export default function DataCollection(props: Props) {
+  const [dataset, setDataset] = useState<CollectionDataset>('original');
+  return <CollectionWorkspace key={dataset} {...props} dataset={dataset} setDataset={setDataset} />;
+}
+
+function CollectionWorkspace({
+  api, active, connected, cameraSessionId, ready, streamRevision, liveLandmarks, livePlaneAngles, cameraSource,
+  webcamStream, captureWebcamFrame, setCameraSource, toggleCamera, dataset, setDataset,
+}: Props & { dataset: CollectionDataset; setDataset: (dataset: CollectionDataset) => void }) {
   const [summary, setSummary] = useState<Summary | null>(null);
   const [participant, setParticipant] = useState('');
   const [newParticipant, setNewParticipant] = useState('');
   const [stepIndex, setStepIndex] = useState(0);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [busy, setBusy] = useState(false);
+  const [capturingBurst, setCapturingBurst] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [handedness, setHandedness] = useState<Handedness>('right');
@@ -214,7 +223,10 @@ export default function DataCollection({
   const [note, setNote] = useState('');
   const session = useRef('');
   const captureGeneration = useRef(0);
+  const burstRequest = useRef<AbortController | null>(null);
+  const collectingExtension = dataset === 'extension';
   const step = summary?.plan[stepIndex];
+  const groups = [...new Set(summary?.plan.map(s => s.group) ?? [])];
   const count = step ? summary?.counts[step.id] ?? 0 : 0;
   const handCounts = handCountsFor(summary, step);
   const singleHand = step?.hand_mode === 'single';
@@ -228,16 +240,25 @@ export default function DataCollection({
   const displayedLandmarks = snapshot ? snapshot.landmarks : connected && active ? liveLandmarks : undefined;
   const displayedAngles = snapshot && validPlaneAngles(snapshot.plane_angles) ? snapshot.plane_angles : connected && active ? livePlaneAngles : null;
 
-  const request = useCallback(async (path: string, body?: object) => {
-    const response = await fetch(`${api}/api/collection${path}`, body === undefined ? {} : {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  const collectionUrl = useCallback((path: string) =>
+    `${api}/api/collection${path}${path.includes('?') ? '&' : '?'}dataset=${dataset}`, [api, dataset]);
+
+  const request = useCallback(async (path: string, body?: object, signal?: AbortSignal) => {
+    const response = await fetch(collectionUrl(path), {
+      signal,
+      ...(body === undefined ? {} : {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      }),
     });
     const result = await response.json();
     if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : 'The collection request failed.');
     return result;
-  }, [api]);
+  }, [collectionUrl]);
 
-  const cancelCapture = useCallback(() => { captureGeneration.current++; }, []);
+  const cancelCapture = useCallback(() => {
+    captureGeneration.current++;
+    burstRequest.current?.abort();
+  }, []);
 
   useEffect(() => {
     if (!active) { cancelCapture(); return; }
@@ -283,7 +304,7 @@ export default function DataCollection({
         const image = await captureWebcamFrame();
         const form = new FormData();
         form.append('image', image, `webcam-${Date.now()}.jpg`);
-        const response = await fetch(`${api}/api/collection/preview?source=webcam`, { method: 'POST', body: form });
+        const response = await fetch(collectionUrl('/preview?source=webcam'), { method: 'POST', body: form });
         const payload = await response.json();
         if (!response.ok) throw new Error(typeof payload.detail === 'string' ? payload.detail : 'The webcam image could not be prepared for review.');
         result = payload as Snapshot;
@@ -293,7 +314,40 @@ export default function DataCollection({
       if (generation === captureGeneration.current) setSnapshot(result);
     } catch (e) { setError(e instanceof Error ? e.message : 'Capture failed.'); }
     finally { setBusy(false); }
-  }, [api, cameraSource, captureWebcamFrame, request]);
+  }, [cameraSource, captureWebcamFrame, collectionUrl, request]);
+
+  const captureBurst = useCallback(async () => {
+    if (!collectingExtension || !cameraSessionId || !connected || !participant || !step || busy || snapshot || burstRequest.current) return;
+    const pending = new AbortController();
+    burstRequest.current = pending;
+    setBusy(true);
+    setCapturingBurst(true);
+    setError('');
+    setDeleteArmed(false);
+    setDeleteSelectionArmed(false);
+    setMessage(`Hold ${step.title} with the selected hand and angle while the burst captures.`);
+    try {
+      const result: { summary: Summary; saved: number; duplicates: number; error: string | null } = await request('/burst', {
+        camera_session_id: cameraSessionId, participant_id: participant, session_id: session.current,
+        step_id: step.id, handedness, finger_orientation: fingerOrientation, lighting, distance, note,
+      }, pending.signal);
+      if (pending.signal.aborted) return;
+      setSummary(result.summary);
+      setMessage(`Burst saved ${result.saved} of 30 photos for ${step.title}.` +
+        (result.duplicates ? ` ${result.duplicates} already-saved photos skipped.` : ''));
+      if (result.error) setError(result.error);
+    } catch (e) {
+      if (!pending.signal.aborted) {
+        setError(e instanceof Error ? e.message : 'Burst capture failed.');
+        setMessage('');
+      }
+    } finally {
+      burstRequest.current = null;
+      setCapturingBurst(false);
+      setBusy(false);
+    }
+  }, [busy, cameraSessionId, collectingExtension, connected, distance, fingerOrientation, handedness,
+    lighting, note, participant, request, snapshot, step]);
 
   async function uploadPhoto(file?: File) {
     if (!file || !participant || !step || busy || snapshot) return;
@@ -320,7 +374,7 @@ export default function DataCollection({
       if (generation !== captureGeneration.current) return;
       const form = new FormData();
       form.append('image', jpeg, `${file.name.replace(/\.[^.]+$/, '') || 'uploaded-photo'}.jpg`);
-      const response = await fetch(`${api}/api/collection/image-preview?source=${cameraSource}`, { method: 'POST', body: form });
+      const response = await fetch(collectionUrl(`/image-preview?source=${cameraSource}`), { method: 'POST', body: form });
       const payload = await response.json();
       if (!response.ok) throw new Error(typeof payload.detail === 'string' ? payload.detail : 'The uploaded photo could not be prepared for review.');
       if (generation === captureGeneration.current) {
@@ -341,7 +395,7 @@ export default function DataCollection({
         lighting, distance, note });
       setSummary(result.summary); setSnapshot(null);
       let savedMessage = `Saved ${step.title} / ${viewLabel(step.view)} / ${singleHand ? `${handedness} hand / ${fingerOrientation === 'toward_camera' ? 'fingers toward camera' : 'fingers away from camera'}` : step.hand_mode === 'both' ? 'both hands' : 'no hand'}. ${result.image_path}`;
-      if (step.per_orientation_target && !stepComplete(result.summary, step)) {
+      if (!collectingExtension && step.per_orientation_target && !stepComplete(result.summary, step)) {
         const nextChoice = preferredCombination(result.summary, step);
         if (nextChoice.hand !== handedness || nextChoice.orientation !== fingerOrientation) {
           setHandedness(nextChoice.hand); setFingerOrientation(nextChoice.orientation);
@@ -349,7 +403,7 @@ export default function DataCollection({
         }
       }
       setMessage(savedMessage); setDeleteArmed(false);
-      if (stepComplete(result.summary, step)) {
+      if (!collectingExtension && stepComplete(result.summary, step)) {
         const next = result.summary.plan.findIndex((s: Step, index: number) => index > stepIndex && !stepComplete(result.summary, s));
         if (next >= 0) {
           const nextChoice = preferredCombination(result.summary, result.summary.plan[next]);
@@ -358,13 +412,19 @@ export default function DataCollection({
       }
     } catch (e) { setError(e instanceof Error ? e.message : 'Save failed.'); }
     finally { setBusy(false); }
-  }, [distance, fingerOrientation, handedness, lighting, note, participant, request, singleHand, snapshot, step, stepIndex]);
+  }, [collectingExtension, distance, fingerOrientation, handedness, lighting, note, participant, request, singleHand, snapshot, step, stepIndex]);
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
       if (!active || busy || event.repeat || event.isComposing || isFormControl(event.target)) return;
-      if (event.code !== 'Space' && event.key !== ' ') return;
       if (deleteArmed || deleteSelectionArmed) return;
+      if (event.code === 'KeyB' && !event.ctrlKey && !event.metaKey && !event.altKey
+          && collectingExtension && cameraSessionId && connected && participant && step && !snapshot) {
+        event.preventDefault();
+        void captureBurst();
+        return;
+      }
+      if (event.code !== 'Space' && event.key !== ' ') return;
       if (snapshot && step) {
         event.preventDefault();
         void save();
@@ -375,7 +435,8 @@ export default function DataCollection({
     };
     window.addEventListener('keydown', handleShortcut);
     return () => window.removeEventListener('keydown', handleShortcut);
-  }, [active, busy, capture, connected, deleteArmed, deleteSelectionArmed, participant, save, snapshot, step]);
+  }, [active, busy, cameraSessionId, capture, captureBurst, collectingExtension, connected,
+    deleteArmed, deleteSelectionArmed, participant, save, snapshot, step]);
 
   async function deleteLast() {
     if (!participant || !lastSave) return;
@@ -438,17 +499,21 @@ export default function DataCollection({
   }
 
   return <div hidden={!active} className="collection-page">
-    <div className="section-heading"><div><p className="eyebrow">05 · TRAINING IMAGES</p><h2>Data Collection</h2><p className="collection-intro">Collect commands, ordinary resting poses, and difficult no-gesture scenes. You can jump straight to a section below.</p></div>
+    <div className="section-heading"><div><p className="eyebrow">05 · TRAINING IMAGES</p><h2>Data Collection</h2><p className="collection-intro">{collectingExtension ? 'Collect reviewed photos for the six new gestures.' : 'Collect original commands, resting poses, and difficult no-gesture scenes.'}</p></div>
       <div className="heading-actions">
         <label className="secondary-button file-button" aria-disabled={busy || !participant || !step || !!snapshot}>Upload photo<input type="file" accept="image/jpeg,image/png,image/webp,image/bmp" aria-label="Upload a photo for the current collection prompt" disabled={busy || !participant || !step || !!snapshot} onChange={event => { void uploadPhoto(event.target.files?.[0]); event.target.value = ''; }} /></label>
         <label className="camera-source-control">Camera source<select aria-label="Data collection camera source" value={cameraSource} disabled={connected || busy} onChange={event => setCameraSource(event.target.value as CameraSource)}><option value="ncm">NCM board camera</option><option value="webcam">PC webcam</option></select></label>
         <button type="button" className="primary-button" disabled={!ready || busy} onClick={toggleCamera}>{connected ? `Disconnect ${cameraSource === 'webcam' ? 'webcam' : 'board camera'}` : `Connect ${cameraSource === 'webcam' ? 'webcam' : 'board camera'}`}</button>
       </div></div>
-    <div className="collection-storage"><span>LOCAL STORAGE</span><strong>{summary?.root ?? 'D:\\Data-Collection'}</strong><small>{summary?.participants.length ?? 0} participants · {summary?.total ?? 0} images for this person</small></div>
+    <div className="collection-storage"><label className="camera-source-control">Collection dataset<select value={dataset} disabled={busy || !!snapshot} onChange={e => setDataset(e.target.value as CollectionDataset)}><option value="original">Original commands and negatives</option><option value="extension">Six new gestures</option></select></label><strong>{summary?.root ?? 'Loading storage…'}</strong><small>{summary?.participants.length ?? 0} participants · {summary?.total ?? 0} images for this person</small></div>
     <div className="collection-layout">
       <aside className="panel collection-controls">
         <div className="panel-header"><div>PARTICIPANT & CONDITIONS</div></div>
         <div className="collection-fields">
+          {collectingExtension && <div className="collection-condition-grid">
+            <label>Gesture<select value={step?.group ?? ''} disabled={!participant || !summary || busy || !!snapshot} onChange={e => jumpToGroup(e.target.value)}>{groups.map(group => <option value={group} key={group}>{group}</option>)}</select></label>
+            <label>Hand surface<select value={stepIndex} disabled={!participant || !step || busy || !!snapshot} onChange={e => changeStep(Number(e.target.value))}>{summary?.plan.map((s, i) => s.label === step?.label ? <option value={i} key={s.id}>{viewLabel(s.view)}</option> : null)}</select></label>
+          </div>}
           <label>Continue a participant<select aria-label="Continue a participant" value={participant} disabled={busy || !!snapshot} onChange={e => { if (e.target.value) void selectParticipant(e.target.value); }}><option value="">Select a person</option>{summary?.participants.map(id => <option key={id} value={id}>{id}</option>)}</select></label>
           <form onSubmit={e => { e.preventDefault(); void selectParticipant(newParticipant); }}><label>New participant ID<input aria-label="New participant ID" placeholder="person-001" maxLength={48} value={newParticipant} disabled={busy || !!snapshot} onChange={e => setNewParticipant(e.target.value)} /></label><button className="secondary-button wide" disabled={!newParticipant.trim() || busy || !!snapshot}>Create / open participant</button></form>
           <p className="collection-help">Use the same ID for the same person on every visit. Use IDs instead of names, and collect with their permission. Photos may include faces and stay on this PC.</p>
@@ -495,7 +560,13 @@ export default function DataCollection({
             <HandLandmarkPreview landmarks={displayedLandmarks} angles={displayedAngles} expectHand={requiresHands} />
           </div>
           <div className="collection-review">
-            {snapshot ? <><p>Does this image match <strong>{step?.title} / {viewLabel(step?.view ?? '')}</strong>? Press <kbd>Space</kbd> to confirm the label and save it, even if the current model is wrong.</p><small>Model: {pretty(snapshot.prediction)} · {snapshot.has_features ? 'matching landmarks shown beside the image' : 'raw image saved for later extraction'}{snapshot.reason ? ` · ${snapshot.reason}` : ''}</small><div className="heading-actions"><button className="secondary-button" disabled={busy} onClick={() => setSnapshot(null)}>Retake</button><button className="primary-button" aria-keyshortcuts="Space" disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Confirm label & save image · Space'}</button></div></> : <><p>Move slightly between photos. {step?.label === 'no_gesture' ? 'Follow the ordinary non-command activity in the prompt and review the frozen frame before saving.' : 'Keep the intended gesture recognizable and the whole hand in view.'} Press <kbd>Space</kbd> to capture immediately.</p><button className="primary-button" aria-keyshortcuts="Space" disabled={busy || !participant || !connected || !step} onClick={() => void capture()}>{busy ? 'Capturing…' : 'Capture image · Space'}</button></>}
+            {snapshot ? <><p>Does this image match <strong>{step?.title} / {viewLabel(step?.view ?? '')}</strong>? Press <kbd>Space</kbd> to confirm the label and save it, even if the current model is wrong.</p><small>Model: {pretty(snapshot.prediction)} · {snapshot.has_features ? 'matching landmarks shown beside the image' : 'raw image saved for later extraction'}{snapshot.reason ? ` · ${snapshot.reason}` : ''}</small><div className="heading-actions"><button className="secondary-button" disabled={busy} onClick={() => setSnapshot(null)}>Retake</button><button className="primary-button" aria-keyshortcuts="Space" disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Confirm label & save image · Space'}</button></div></> : <>
+              <p>Move slightly between photos. {step?.label === 'no_gesture' ? 'Follow the ordinary non-command activity in the prompt and review the frozen frame before saving.' : 'Keep the intended gesture recognizable and the whole hand in view.'}</p>
+              <div className="heading-actions">
+                <button className="primary-button" aria-keyshortcuts="Space" disabled={busy || !participant || !connected || !step} onClick={() => void capture()}>{busy && !capturingBurst ? 'Capturing…' : 'Capture image · Space'}</button>
+                {collectingExtension && <button type="button" className="secondary-button" aria-keyshortcuts="B" disabled={busy || !participant || !connected || !cameraSessionId || !step} onClick={() => void captureBurst()}>{capturingBurst ? 'Capturing burst…' : 'Burst capture (30) · B'}</button>}
+              </div>
+            </>}
           </div>
         </article>
         {error && <p className="collection-error" role="alert">{error}</p>}
@@ -507,17 +578,19 @@ export default function DataCollection({
             {deleteSelectionArmed && !!selectedSamples.length && <div className="collection-delete-confirm" role="alert"><p>Permanently delete {selectedSamples.length} selected image{selectedSamples.length === 1 ? '' : 's'} and matching label file{selectedSamples.length === 1 ? '' : 's'}?</p><div className="heading-actions"><button type="button" className="secondary-button" disabled={busy} onClick={() => setDeleteSelectionArmed(false)}>Cancel</button><button type="button" className="danger-button confirm" disabled={busy} onClick={() => void deleteSelected()}>{busy ? 'Deleting…' : `Yes, delete ${selectedSamples.length}`}</button></div></div>}
             {participant && step ? samples.length ? <div className="collection-image-grid">{samples.map((sample, index) => {
               const selected = selectedSamples.includes(sample.sample_ref);
-              return <label key={sample.sample_ref} className={selected ? 'selected' : ''}><input type="checkbox" aria-label={`Select saved image ${index + 1}`} checked={selected} disabled={busy || !!snapshot} onChange={() => toggleSample(sample.sample_ref)} /><img src={`${api}/api/collection/image?participant_id=${encodeURIComponent(participant)}&sample_ref=${encodeURIComponent(sample.sample_ref)}`} alt={`Saved ${pretty(sample.label)} training image ${index + 1}`} /><span><strong>{handLabel(sample.handedness)}</strong><small>{orientationLabel(sample.finger_orientation)}</small></span></label>;
+              return <label key={sample.sample_ref} className={selected ? 'selected' : ''}><input type="checkbox" aria-label={`Select saved image ${index + 1}`} checked={selected} disabled={busy || !!snapshot} onChange={() => toggleSample(sample.sample_ref)} /><img src={collectionUrl(`/image?participant_id=${encodeURIComponent(participant)}&sample_ref=${encodeURIComponent(sample.sample_ref)}`)} alt={`Saved ${pretty(sample.label)} training image ${index + 1}`} /><span><strong>{handLabel(sample.handedness)}</strong><small>{orientationLabel(sample.finger_orientation)}</small></span></label>;
             })}</div> : <p className="empty-note">No images saved for this section yet.</p> : <p className="empty-note">Select or create a participant to view saved images.</p>}
           </div>
         </article>
         <article className="panel collection-progress"><div className="panel-header"><div>COLLECTION PROGRESS</div><span>{complete} / {summary?.plan.length ?? 0} PROMPTS COMPLETE</span></div><div className="collection-fields">
-          <div className="heading-actions"><button type="button" className="secondary-button" disabled={!summary || busy || !!snapshot} onClick={jumpToNegatives}>Start / resume no-gesture prompts</button></div>
-          <label>Jump to a section<select aria-label="Collection section" value={step?.group ?? ''} disabled={!summary || busy || !!snapshot} onChange={e => jumpToGroup(e.target.value)}>{[...new Set(summary?.plan.map(s => s.group) ?? [])].map(group => <option value={group} key={group}>{group}</option>)}</select></label>
-          <label>Jump to a prompt<select aria-label="Collection prompt" value={stepIndex} disabled={busy || !!snapshot} onChange={e => changeStep(Number(e.target.value))}>{[...new Set(summary?.plan.map(s => s.group) ?? [])].map(group => <optgroup label={group} key={group}>{summary?.plan.map((s, i) => s.group === group ? <option value={i} key={s.id}>{stepComplete(summary, s) ? '✓ ' : ''}{i + 1}. {viewLabel(s.view)} ({summary.counts[s.id] ?? 0}/{s.target})</option> : null)}</optgroup>)}</select></label>
+          {!collectingExtension && <>
+            <div className="heading-actions"><button type="button" className="secondary-button" disabled={!summary || busy || !!snapshot} onClick={jumpToNegatives}>Start / resume no-gesture prompts</button></div>
+            <label>Jump to a section<select aria-label="Collection section" value={step?.group ?? ''} disabled={!summary || busy || !!snapshot} onChange={e => jumpToGroup(e.target.value)}>{groups.map(group => <option value={group} key={group}>{group}</option>)}</select></label>
+          </>}
+          <label>Jump to a prompt<select aria-label="Collection prompt" value={stepIndex} disabled={busy || !!snapshot} onChange={e => changeStep(Number(e.target.value))}>{groups.map(group => <optgroup label={group} key={group}>{summary?.plan.map((s, i) => s.group === group ? <option value={i} key={s.id}>{stepComplete(summary, s) ? '✓ ' : ''}{i + 1}. {viewLabel(s.view)} ({summary.counts[s.id] ?? 0}/{s.target})</option> : null)}</optgroup>)}</select></label>
           <progress value={complete} max={summary?.plan.length || 1} aria-label="Completed collection prompts" />
           <div className="heading-actions"><button className="secondary-button" disabled={stepIndex === 0 || busy || !!snapshot} onClick={() => changeStep(stepIndex - 1)}>Previous prompt</button><button className="secondary-button" disabled={!summary || stepIndex >= summary.plan.length - 1 || busy || !!snapshot} onClick={() => changeStep(stepIndex + 1)}>Skip / next prompt</button></div>
-          <p className="collection-help">Collect the sections you can complete now; every prompt can be skipped and revisited. Resting poses, everyday activity, and two-hand scenes are kept separate from single-hand classifier examples.</p>
+          {!collectingExtension && <p className="collection-help">Collect the sections you can complete now. Resting poses, everyday activity, and two-hand scenes are available in the section menu.</p>}
           <div className="collection-recent">
             <div className="collection-recent-heading"><strong>Recent saves</strong><button type="button" className="danger-button" disabled={!lastSave || busy || !!snapshot} onClick={() => setDeleteArmed(true)}>Delete last image</button></div>
             {deleteArmed && lastSave && <div className="collection-delete-confirm" role="alert"><p>Permanently delete the latest image and its label?<small>{pretty(lastSave.label)} · {viewLabel(lastSave.view)} · {handLabel(lastSave.handedness)}</small></p><div className="heading-actions"><button type="button" className="secondary-button" disabled={busy} onClick={() => setDeleteArmed(false)}>Cancel</button><button type="button" className="danger-button confirm" disabled={busy} onClick={() => void deleteLast()}>{busy ? 'Deleting…' : 'Yes, delete last image'}</button></div></div>}

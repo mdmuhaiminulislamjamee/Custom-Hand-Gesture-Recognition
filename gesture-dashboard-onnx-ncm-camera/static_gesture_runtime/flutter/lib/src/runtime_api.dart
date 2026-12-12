@@ -2,6 +2,7 @@ import 'dart:typed_data';
 import 'dart:math' as math;
 
 import 'command_controller.dart';
+import 'extra_pose_classifier.dart';
 import 'feature_extractor.dart';
 import 'frame_scheduler.dart';
 import 'geometry_policy.dart';
@@ -132,6 +133,7 @@ class StaticGestureRuntimeApi {
       {required this.classifier,
       this.onCommand,
       this.onResult,
+      this.enableExtraGestures = false,
       StaticGeometryEvaluator geometryEvaluator = StaticGeometryPolicy.evaluate,
       StaticConfirmationPolicy policy = const StaticConfirmationPolicy()})
       : _policy = policy,
@@ -147,6 +149,7 @@ class StaticGestureRuntimeApi {
   }
 
   final StaticGestureClassifier classifier;
+  final bool enableExtraGestures;
   final void Function(StaticGestureCommand event)? onCommand;
   final void Function(StaticGestureFrameResult result)? onResult;
   final StaticConfirmationPolicy _policy;
@@ -160,14 +163,23 @@ class StaticGestureRuntimeApi {
   int _generation = 0;
   double? _lastTimestampMs;
   Future<void>? _initializing;
+  ExtraPoseClassifier? _extraPoses;
 
-  bool get isInitialized => !_closed && classifier.isInitialized;
+  bool get isInitialized => !_closed &&
+      classifier.isInitialized &&
+      (!enableExtraGestures || _extraPoses != null);
   int get pendingFrames => _scheduler.pendingCount;
   int get replacedFrames => _scheduler.replacedFrames;
 
   Future<void> initialize() {
     if (_closed) throw StateError('Static gesture runtime is closed.');
-    return _initializing ??= classifier.initialize();
+    return _initializing ??= _initialize();
+  }
+
+  Future<void> _initialize() async {
+    if (enableExtraGestures) _extraPoses = await ExtraPoseClassifier.load();
+    if (_closed) throw StateError('Static gesture runtime is closed.');
+    await classifier.initialize();
   }
 
   /// Returns null if this frame was replaced or invalidated by reset/close.
@@ -283,6 +295,14 @@ class StaticGestureRuntimeApi {
             output.probabilities[b].compareTo(output.probabilities[a]));
       final rawConfidence = output.probabilities[order[0]];
       final rawMargin = rawConfidence - output.probabilities[order[1]];
+      final originalSupported = geometry.accepted &&
+          geometry.label == staticGestureLabels[order[0]] &&
+          rawConfidence >= _policy.strongConfidence &&
+          output.knownMass >= .90;
+      final extra = _extraPoses?.match(hand.normalizedLandmarks,
+          frame.frameWidth, frame.frameHeight, hand.worldLandmarks,
+          allowOtherPoses: !originalSupported);
+      if (extra != null) geometry = extra;
       final directional = Map<String, Object?>.from(
           geometry.diagnostics['directional'] as Map? ?? const {});
       final neutralBoundary = state.direction
@@ -295,7 +315,8 @@ class StaticGestureRuntimeApi {
         margin: geometry.margin,
         timestampMs: frame.timestampMs,
         minimumHoldMs: geometry.minimumHoldMs,
-        allowStrongShortcut: output.knownMass >= 0.70 &&
+        allowStrongShortcut: extra == null &&
+            output.knownMass >= 0.70 &&
             staticGestureLabels[order[0]] == geometry.label &&
             rawConfidence >= _policy.strongConfidence &&
             rawMargin >= _policy.strongMargin,
@@ -384,7 +405,9 @@ class StaticGestureRuntimeApi {
             timestampMs: frame.timestampMs,
             confidence: hand.geometry.confidence,
             margin: hand.geometry.margin,
-            knownMass: hand.classifier.knownMass);
+            knownMass: hand.geometry.diagnostics.containsKey('extra_pose')
+                ? hand.geometry.knownMass
+                : hand.classifier.knownMass);
       }
       results[i] = StaticHandResult(
           hand: hand.hand,

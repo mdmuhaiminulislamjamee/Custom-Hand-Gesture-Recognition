@@ -82,6 +82,7 @@ next-env.d.ts
 !/models/gesture_mlp_onnx_metadata.json
 !/models/gesture_mobile_runtime_config.json
 !/models/gesture_artifact_manifest.json
+!/models/gesture_extra_poses.json
 !/models/hand_landmarker.task
 !/models/blaze_face_short_range.tflite
 !/models/pose_landmarker_lite.task
