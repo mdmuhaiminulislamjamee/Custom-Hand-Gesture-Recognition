@@ -30,8 +30,8 @@ def test_collection_prompts_keep_each_new_command_and_surface_distinct():
         assert {step["group"] for step in prompts} == {EXTRA_GESTURE_ACTIONS[label]}
         assert all(set(step["allowed_orientations"]) == {"toward_camera", "away_from_camera"} for step in prompts)
     prompts = {step["id"]: step for step in plan}
-    assert "RIGHT edge" in prompts["progress_bar_forward/palm_side"]["instruction"]
-    assert "LEFT edge" in prompts["progress_bar_backward/palm_side"]["instruction"]
+    assert "LEFT edge" in prompts["progress_bar_forward/palm_side"]["instruction"]
+    assert "RIGHT edge" in prompts["progress_bar_backward/palm_side"]["instruction"]
     assert "downward" in prompts["decrease_brightness/back_of_hand"]["instruction"]
     assert RETIRED_NEGATIVE_VIEWS.isdisjoint(step["view"] for step in collection_plan())
     assert RETIRED_NEGATIVE_VIEWS.isdisjoint(scenario["id"] for scenario in reviewed_scenarios())

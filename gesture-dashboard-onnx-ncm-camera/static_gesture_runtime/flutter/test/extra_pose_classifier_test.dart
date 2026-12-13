@@ -132,8 +132,8 @@ void main() {
   }
 
   for (final (fixture, original, expected) in [
-    ('camera gun right', 'left', 'progress_bar_forward'),
-    ('same camera gun reflected left', 'right', 'progress_bar_backward'),
+    ('camera gun right', 'left', 'progress_bar_backward'),
+    ('same camera gun reflected left', 'right', 'progress_bar_forward'),
     ('same camera gun turned upright waits', 'up', null),
     ('Three pointing down with dorsal view', 'down', 'decrease_brightness'),
     ('legacy left', 'left', 'left'),

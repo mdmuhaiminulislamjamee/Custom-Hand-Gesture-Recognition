@@ -209,8 +209,8 @@ class GestureResult {
 
 String displayGesture(String value) {
   if (value == 'no_gesture') return 'No gesture';
-  if (value == 'progress_bar_forward') return 'HaGRID Gun Right';
-  if (value == 'progress_bar_backward') return 'HaGRID Gun Left';
+  if (value == 'progress_bar_forward') return 'HaGRID Gun Left';
+  if (value == 'progress_bar_backward') return 'HaGRID Gun Right';
   if (value == 'decrease_brightness') return 'Three Fingers Down';
   return value
       .split('_')

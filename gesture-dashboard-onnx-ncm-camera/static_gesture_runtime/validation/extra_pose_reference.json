@@ -4,7 +4,7 @@
   "cases": [
     {
       "name": "three_gun image angle 0",
-      "label": "progress_bar_forward",
+      "label": "progress_bar_backward",
       "width": 800,
       "height": 480,
       "image": [
@@ -119,7 +119,7 @@
     },
     {
       "name": "three_gun image angle 180",
-      "label": "progress_bar_backward",
+      "label": "progress_bar_forward",
       "width": 800,
       "height": 480,
       "image": [
@@ -234,7 +234,7 @@
     },
     {
       "name": "three_gun image angle 41",
-      "label": "progress_bar_forward",
+      "label": "progress_bar_backward",
       "width": 800,
       "height": 480,
       "image": [
@@ -581,7 +581,7 @@
     },
     {
       "name": "three_gun rotated surface 72",
-      "label": "progress_bar_forward",
+      "label": "progress_bar_backward",
       "width": 800,
       "height": 480,
       "image": [
@@ -802,7 +802,7 @@
     },
     {
       "name": "three_gun rotated surface 108",
-      "label": "progress_bar_forward",
+      "label": "progress_bar_backward",
       "width": 800,
       "height": 480,
       "image": [
@@ -6422,7 +6422,7 @@
       "height": 480,
       "side": "Left",
       "name": "camera gun right",
-      "label": "progress_bar_forward",
+      "label": "progress_bar_backward",
       "score": 0.9999999996249704
     },
     {
@@ -6644,7 +6644,7 @@
       "height": 480,
       "side": "Left",
       "name": "same camera gun reflected left",
-      "label": "progress_bar_backward",
+      "label": "progress_bar_forward",
       "score": 0.9999999996249704
     },
     {

@@ -53,15 +53,16 @@ Install `build/app/outputs/flutter-apk/app-release.apk` on a 64-bit Android API
 screen but are not connected to Boss app actions.
 
 The current NCM tester build is
-`releases/GestureLab-v2.0.15-litert-ncm-arm64-diagnostic-release.apk`. It is a
+`releases/GestureLab-v2.0.16-litert-ncm-arm64-diagnostic-release.apk`. It is a
 release-optimized test build signed with the Android debug certificate; replace
 that signing configuration with the owner's production key before store or Boss
 app distribution.
 
-The 2.0.15 APK includes the retrained HaGRID Gun and downward Three classifier.
-Gun Right and Gun Left control seeking. The tester shows those pose names
-separately from the single-finger movement commands. The APK signature,
-model assets and native library checksums were verified on the build host.
+Version 2.0.16 maps Gun pointing toward the left edge of the unmirrored preview
+to Progress Bar Forward and Gun pointing toward the right edge to Progress Bar
+Backward. The tester shows those poses separately from the single-finger
+movement commands. Version 2.0.15 introduced the retrained HaGRID Gun and
+downward Three classifier.
 
 Version 2.0.13 adds active-hand ownership shared by phone and NCM cameras.
 The first qualified hand remains active when another appears beside it.

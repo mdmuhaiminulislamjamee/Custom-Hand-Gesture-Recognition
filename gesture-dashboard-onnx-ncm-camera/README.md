@@ -255,8 +255,8 @@ The class order is fixed and must be identical on Windows, iOS, and any replacem
 
 | Command label | Pose in the upright camera image | Dashboard demo action |
 |---|---|---|
-| `progress_bar_forward` | HaGRID Gun (`three_gun`), thumb raised and two fingers pointing right | Seek forward 5 seconds |
-| `progress_bar_backward` | The mirror of Gun Right, with two fingers pointing left | Seek backward 5 seconds |
+| `progress_bar_forward` | HaGRID Gun (`three_gun`), thumb raised and two fingers pointing toward the left edge of the unmirrored preview | Seek forward 5 seconds |
+| `progress_bar_backward` | HaGRID Gun with two fingers pointing toward the right edge of the unmirrored preview | Seek backward 5 seconds |
 | `increase_brightness` | HaGRID `three` with index, middle and ring pointing up | Increase media brightness by 10 percentage points |
 | `decrease_brightness` | `three` with those fingers pointing down, palm or back of the hand visible | Decrease media brightness by 10 percentage points |
 | `mute_unmute` | HaGRID `call` with thumb and little finger extended, at any screen angle | Toggle video audio |

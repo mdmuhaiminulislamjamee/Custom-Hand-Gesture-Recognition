@@ -90,7 +90,7 @@ const preferredCombination = (summary: Summary, step: Step | undefined): { hand:
   }
   return { hand: 'right', orientation: 'toward_camera' };
 };
-const arrows: Record<string, string> = { left: '←', right: '→', up: '↑', down: '↓', open_palm: '✋', like: '👍', ok: '👌', fist: '✊', thumb_down: '👎', peace: '✌', rock: '🤘', no_gesture: '○', progress_bar_forward: '→', progress_bar_backward: '←', increase_brightness: '↑', decrease_brightness: '↓', mute_unmute: '🤙', stop_holder_movement: '■' };
+const arrows: Record<string, string> = { left: '←', right: '→', up: '↑', down: '↓', open_palm: '✋', like: '👍', ok: '👌', fist: '✊', thumb_down: '👎', peace: '✌', rock: '🤘', no_gesture: '○', progress_bar_forward: '←', progress_bar_backward: '→', increase_brightness: '↑', decrease_brightness: '↓', mute_unmute: '🤙', stop_holder_movement: '■' };
 type GestureGuide = { src?: string; symbol?: string; alt: string };
 const gestureGuides: Record<string, GestureGuide> = {
   left: { src: '/gesture-guides/index-only.png', alt: 'Index finger pointing toward your left' },

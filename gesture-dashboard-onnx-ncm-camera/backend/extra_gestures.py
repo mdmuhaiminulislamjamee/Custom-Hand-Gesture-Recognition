@@ -208,7 +208,7 @@ class ExtraPoseClassifier(PoseHead):
 
         if pose == "three_gun":
             # Match the Left/Right screen sectors using the index axis. The
-            # second finger must follow it. Positive image X means forward.
+            # second finger must follow it. Image-left is Forward.
             index, middle = pixels[[8, 12]] - pixels[[5, 9]]
             norm = float(np.linalg.norm(index))
             middle_norm = float(np.linalg.norm(middle))
@@ -226,7 +226,7 @@ class ExtraPoseClassifier(PoseHead):
                 if (np.linalg.norm(axis[:2]) < .20 * np.linalg.norm(axis)
                         or np.dot(axis, peer) < .70 * np.linalg.norm(axis) * np.linalg.norm(peer)):
                     return None
-            return "progress_bar_forward" if index[0] > 0 else "progress_bar_backward"
+            return "progress_bar_forward" if index[0] < 0 else "progress_bar_backward"
 
         fingers = pixels[[8, 12, 16]] - pixels[[5, 9, 13]]
         axis = fingers.mean(axis=0)

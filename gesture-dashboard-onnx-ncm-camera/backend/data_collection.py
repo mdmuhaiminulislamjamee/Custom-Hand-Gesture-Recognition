@@ -37,13 +37,13 @@ EXTENSION_VIEWS = {
 }
 EXTENSION_INSTRUCTIONS = {
     "progress_bar_forward": (
-        "HaGRID Gun Right. Raise the thumb and extend the index and middle fingers "
-        "together toward the RIGHT edge of the unmirrored preview. Fold the ring "
+        "HaGRID Gun Left. Raise the thumb and extend the index and middle fingers "
+        "together toward the LEFT edge of the unmirrored preview. Fold the ring "
         "and little fingers. Keep the two fingers primarily horizontal."
     ),
     "progress_bar_backward": (
-        "HaGRID Gun Left. Raise the thumb and extend the index and middle fingers "
-        "together toward the LEFT edge of the unmirrored preview. Fold the ring "
+        "HaGRID Gun Right. Raise the thumb and extend the index and middle fingers "
+        "together toward the RIGHT edge of the unmirrored preview. Fold the ring "
         "and little fingers. Keep the two fingers primarily horizontal."
     ),
     "increase_brightness": (
@@ -350,8 +350,8 @@ class CollectionStore:
                     type="gesture_extension_collection",
                     class_names=list(EXTRA_GESTURE_ACTIONS),
                     direction_semantics=(
-                        "Unmirrored image: Gun Right (+x) = progress_bar_forward, "
-                        "Gun Left (-x) = progress_bar_backward, Three Up (-y) = "
+                        "Unmirrored image: Gun Left (-x) = progress_bar_forward, "
+                        "Gun Right (+x) = progress_bar_backward, Three Up (-y) = "
                         "increase_brightness, Three Down (+y) = decrease_brightness"
                     ),
                 )

@@ -17,8 +17,8 @@ single-image workflow to keep cases where the hand detector misses.
 
 | Live-camera key | Collection label | Pose |
 |---|---|---|
-| 1 | `progress_bar_forward` | HaGRID Gun, thumb raised and index/middle toward the right edge of the unmirrored preview |
-| 2 | `progress_bar_backward` | HaGRID Gun, thumb raised and index/middle toward the left edge |
+| 1 | `progress_bar_forward` | HaGRID Gun, thumb raised and index/middle toward the left edge of the unmirrored preview |
+| 2 | `progress_bar_backward` | HaGRID Gun, thumb raised and index/middle toward the right edge of the unmirrored preview |
 | 3 | `increase_brightness` | HaGRID Three, index/middle/ring up |
 | 4 | `decrease_brightness` | HaGRID Three, index/middle/ring down |
 | 5 | `mute_unmute` | HaGRID Call, thumb and little finger extended |

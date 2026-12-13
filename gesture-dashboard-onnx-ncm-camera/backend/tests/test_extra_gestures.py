@@ -84,8 +84,8 @@ def test_one_original_model_frame_cannot_interrupt_a_new_pose(model):
 
 
 @pytest.mark.parametrize(("fixture", "original_label", "want"), [
-    ("camera gun right", "left", "progress_bar_forward"),
-    ("same camera gun reflected left", "right", "progress_bar_backward"),
+    ("camera gun right", "left", "progress_bar_backward"),
+    ("same camera gun reflected left", "right", "progress_bar_forward"),
     ("same camera gun turned upright waits", "up", None),
     ("Three pointing down with dorsal view", "down", "decrease_brightness"),
     ("legacy left", "left", "left"),

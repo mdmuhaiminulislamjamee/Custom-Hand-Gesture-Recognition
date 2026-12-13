@@ -28,8 +28,8 @@ const EXTRA_ACTIONS = {
 };
 const DEFAULT_CLASSES = [...BASE_CLASSES, ...Object.keys(EXTRA_ACTIONS)];
 const POSE_NAMES: Record<string, string> = {
-  progress_bar_forward: 'HaGRID Gun Right',
-  progress_bar_backward: 'HaGRID Gun Left',
+  progress_bar_forward: 'HaGRID Gun Left',
+  progress_bar_backward: 'HaGRID Gun Right',
   decrease_brightness: 'Three Fingers Down',
 };
 const DEFAULT_ACTIONS: Record<string, string> = {

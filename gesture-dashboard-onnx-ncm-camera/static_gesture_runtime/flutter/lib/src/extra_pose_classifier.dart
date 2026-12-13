@@ -228,7 +228,7 @@ class ExtraPoseClassifier {
           return null;
         }
       }
-      return dx > 0 ? 'progress_bar_forward' : 'progress_bar_backward';
+      return dx < 0 ? 'progress_bar_forward' : 'progress_bar_backward';
     }
     var x = (dx + mx + pixels[16][0] - pixels[13][0]) / 3;
     var y = (dy + my + pixels[16][1] - pixels[13][1]) / 3;
