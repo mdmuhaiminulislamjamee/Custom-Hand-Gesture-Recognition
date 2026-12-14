@@ -53,10 +53,14 @@ Install `build/app/outputs/flutter-apk/app-release.apk` on a 64-bit Android API
 screen but are not connected to Boss app actions.
 
 The current NCM tester build is
-`releases/GestureLab-v2.0.16-litert-ncm-arm64-diagnostic-release.apk`. It is a
+`releases/GestureLab-v2.0.17-litert-ncm-arm64-diagnostic-release.apk`. It is a
 release-optimized test build signed with the Android debug certificate; replace
 that signing configuration with the owner's production key before store or Boss
 app distribution.
+
+Version 2.0.17 uses reviewed participant captures to improve the seek and
+brightness poses. For Peace, extend the index and middle fingers with the
+thumb relaxed against the folded fingers.
 
 Version 2.0.16 maps Gun pointing toward the left edge of the unmirrored preview
 to Progress Bar Forward and Gun pointing toward the right edge to Progress Bar

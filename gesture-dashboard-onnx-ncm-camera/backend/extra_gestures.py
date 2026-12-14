@@ -27,10 +27,12 @@ class ExtraGesture:
     pose: str
     confidence: float
     margin: float
+    participant_refined: bool = False
 
     @property
     def reserves_pose(self) -> bool:
-        return self.pose == "three_gun" or self.label == "decrease_brightness"
+        return (not self.participant_refined
+                and (self.pose == "three_gun" or self.label == "decrease_brightness"))
 
 
 def pose_features(points: np.ndarray) -> np.ndarray:
@@ -83,6 +85,25 @@ def refined_shape_candidates(features: np.ndarray) -> np.ndarray:
     return np.stack((gun, three), axis=-1)
 
 
+def participant_shape_candidates(features: np.ndarray, image_features: np.ndarray | None = None) -> np.ndarray:
+    """Allow a foreshortened folded pinky in camera captures of Three."""
+    candidates = refined_shape_candidates(features)
+    straight, reach, gain = features[..., 1:5], features[..., 6:10], features[..., 11:15]
+    long = (straight >= .76) & (reach >= .33) & (gain >= .11)
+    pinky_short = (straight[..., 3] <= .84) | (
+        (reach[..., 3] <= .76 * reach[..., 2]) & (gain[..., 3] <= .74 * gain[..., 2])
+    )
+    candidates[..., 1] = long[..., :3].all(axis=-1) & pinky_short
+    if image_features is not None:
+        visible_three = ((image_features[1:4] >= .76) & (image_features[6:9] >= .33)
+                         & (image_features[11:14] >= .11)).all()
+        metric_pinky_short = (features[4] <= .89
+                              or (features[9] <= .80 * features[8] and features[14] <= .74 * features[13])
+                              or (features[9] <= .88 * features[8] and features[14] <= 0.))
+        candidates[1] |= visible_three and metric_pinky_short
+    return candidates
+
+
 class PoseHead:
     """Dense landmark classifier shared by the original and refined poses."""
 
@@ -129,6 +150,8 @@ class ExtraPoseClassifier(PoseHead):
         self.minimum_axis_dominance = minimum_axis_dominance
         self.refinement = (PoseHead(model["seek_and_brightness_down"], REFINED_POSE_CLASSES)
                            if "seek_and_brightness_down" in model else None)
+        self.participant_refinement = (PoseHead(model["participant_refinement"], REFINED_POSE_CLASSES)
+                                       if "participant_refinement" in model else None)
 
     @classmethod
     def load(cls, path: Path, minimum_axis_dominance: float = .73) -> ExtraPoseClassifier | None:
@@ -159,7 +182,7 @@ class ExtraPoseClassifier(PoseHead):
             if match is not None:
                 return match
         if world is None:
-            return image_refined
+            return image_refined or self._match_participant(image_features, pixels, None)
         world_features = pose_features(world)
         if self.refinement is not None:
             match = self._match_refined(world_features, pixels, world)
@@ -167,7 +190,19 @@ class ExtraPoseClassifier(PoseHead):
                 return match
         if image_refined is not None:
             return image_refined
-        return self._match_original(world_features, pixels, world) if allow_other_poses else None
+        original = self._match_original(world_features, pixels, world) if allow_other_poses else None
+        return (original or self._match_participant(image_features, pixels, None)
+                or self._match_participant(world_features, pixels, world, image_features))
+
+    def _match_participant(self, features, pixels, world, image_features=None) -> ExtraGesture | None:
+        if self.participant_refinement is None:
+            return None
+        match = self.participant_refinement.pose(features, participant_shape_candidates(features, image_features))
+        if match is None:
+            return None
+        pose, confidence, margin = match
+        label = self._command(pose, pixels, world)
+        return ExtraGesture(label, pose, confidence, margin, participant_refined=True) if label else None
 
     def _match_refined(self, features, pixels, world) -> ExtraGesture | None:
         match = self.refinement.pose(features, refined_shape_candidates(features))

@@ -414,6 +414,21 @@ def peace_finger_geometry(landmarks: np.ndarray) -> dict[str, float | bool]:
     }
 
 
+def _peace_thumb_stretched(points: np.ndarray) -> bool:
+    """Detect a thumb extended outside the index side of the palm."""
+    palm = max(float(np.linalg.norm(points[9] - points[0])), 1e-8)
+    thumb_side = points[5] - points[17]
+    side_length = float(np.linalg.norm(thumb_side))
+    if side_length < 1e-8:
+        return False
+    outward = float(np.dot(points[4] - points[5], thumb_side)) / side_length
+    thumb_reach = float(np.linalg.norm(points[4] - points[2]))
+    thumb_path = sum(float(np.linalg.norm(points[j + 1] - points[j])) for j in (2, 3))
+    folded_gap = min(float(np.linalg.norm(points[4] - points[tip])) for tip in (16, 20))
+    return bool(outward >= .25 * palm and folded_gap >= .55 * palm
+                and thumb_reach >= .30 * palm and thumb_reach >= .90 * thumb_path)
+
+
 def landmarks_to_feature(landmarks_xy: np.ndarray) -> np.ndarray:
     """Exact 76-D geometry used by the supplied v18 training notebook."""
     points = np.asarray(landmarks_xy, dtype=np.float32).reshape(21, 2).copy()
@@ -1342,6 +1357,12 @@ class GeometryResolver:
             peace_world["valid"] if peace_world is not None
             else (peace_image["valid"] or peace_model_geometry)
         )
+        peace_thumb_stretched = bool(peace_geometry_supported and (
+            _peace_thumb_stretched(points if image_shape is None
+                                   else points * [image_shape[1], image_shape[0]])
+            or (world_landmarks is not None and _peace_thumb_stretched(np.asarray(world_landmarks)))
+        ))
+        peace_geometry_supported = peace_geometry_supported and not peace_thumb_stretched
         peace_pair_recovery = bool(
             peace_image["strong_geometry"] and peace_geometry_supported
         )
@@ -1945,6 +1966,8 @@ class GeometryResolver:
         valid = validators.get(raw, True)
         if valid:
             reason = "pose geometry accepted"
+        elif raw == "peace" and peace_thumb_stretched:
+            reason = "peace requires a relaxed or folded thumb"
         elif raw == "stop_inverted":
             reason = stop_rejection_reason
         elif raw == "fist" and require_fist_depth and fist_depth_alignment is None:
@@ -2026,6 +2049,7 @@ class GeometryResolver:
             "dorsal_thumb_index_gap_ratio": dorsal_thumb_gap_ratio,
             "dorsal_geometry_supported": False,
             "peace_geometry_supported": peace_geometry_supported,
+            "peace_thumb_stretched": peace_thumb_stretched,
             "peace_pair_recovery": peace_pair_recovery,
             "peace_low_mass_pair_recovery": peace_low_mass_pair_recovery,
             "dorsal_range_recovery": False,

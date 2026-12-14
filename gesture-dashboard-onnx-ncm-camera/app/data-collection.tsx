@@ -101,7 +101,7 @@ const gestureGuides: Record<string, GestureGuide> = {
   like: { src: '/gesture-guides/thumbs-up.png', alt: 'Thumbs-up with the other four fingers folded' },
   ok: { src: '/gesture-guides/ok.png', alt: 'OK sign with thumb and index finger forming a circle' },
   fist: { symbol: '✊', alt: 'Closed fist with all four fingers folded into the palm and presented toward the camera at an allowed angle' },
-  peace: { symbol: '✌', alt: 'Index and middle fingers extended as a V in any direction' },
+  peace: { symbol: '✌', alt: 'Index and middle fingers extended as a V in any direction, with the thumb relaxed against the folded fingers' },
   rock: { symbol: '🤘', alt: 'Index and little finger extended; thumb may be folded or extended' },
   thumb_down: { src: '/gesture-guides/thumbs-up.png', alt: 'Thumb pointing downward with the other four fingers folded' },
 };

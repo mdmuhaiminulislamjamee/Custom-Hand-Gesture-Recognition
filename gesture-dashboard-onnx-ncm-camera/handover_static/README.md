@@ -1,4 +1,17 @@
-# Final app-team handover
+# App-team handover
+
+The December 14 handover matches tester **2.0.17**. It includes the retrained
+seek and brightness poses, the updated Peace thumb rule, and integration
+instructions for all 18 commands.
+
+[Download the app-team ZIP](static_gesture_runtime_20261214_app_team_2.0.17.zip) ·
+[SHA-256 checksum](static_gesture_runtime_20261214_app_team_2.0.17.zip.sha256)
+
+Open `START_HERE.md` inside the extracted `static_gesture_runtime` folder.
+Add the complete `flutter/` path dependency and set
+`enableExtraGestures: true` when initializing the runtime.
+
+## November 14 archive
 
 Give your boss and the app team this archive:
 

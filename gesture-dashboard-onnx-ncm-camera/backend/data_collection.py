@@ -206,7 +206,7 @@ def collection_plan(*, include_retired=False):
             "ok": "Join thumb and index into a circle; extend the other three fingers.",
             "fist": "Close all four fingers into the palm and keep the thumb across them. Sweep from horizontal left through up to horizontal right with both hands. Include a 30-degree pitch toward the camera. Fists below horizontal are no_gesture.",
             "thumb_down": "Point the thumb downward and keep the other four fingers folded.",
-            "peace": "Extend the index and middle fingers as a V. Fold the ring and little fingers and relax the thumb against them. Vary wrist direction.",
+            "peace": "Extend only the index and middle fingers as a V. Keep the thumb relaxed against the folded ring and little fingers. Vary wrist direction.",
             "rock": "Extend index and little finger. Fold middle and ring fingers. The thumb may be folded or extended.",
             "stop_inverted": "Show the back of the hand with four fingers extended, together or spread. Start upright and tilt at most 55 degrees toward either side: image XY -145 to -35 degrees, including endpoints. Beyond either limit is no_gesture. Use both hands in separate captures. This returns to the main position.",
         }[label]

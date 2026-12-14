@@ -76,6 +76,28 @@ def synthetic_world(points):
     return np.column_stack((pixels, -.3 * pixels[:, 1]))
 
 
+@pytest.mark.parametrize("mirror", [False, True])
+@pytest.mark.parametrize("thumb_evidence", ["image", "world"])
+def test_stretched_thumb_cannot_qualify_as_peace(mirror, thumb_evidence):
+    tucked = reported_pose(mirror)
+    dimensions = np.array([SHAPE[1], SHAPE[0]])
+    pixels = tucked * dimensions
+    side = pixels[5] - pixels[17]
+    side /= np.linalg.norm(side)
+    palm = np.linalg.norm(pixels[9] - pixels[0])
+    pixels[2:5] = [pixels[5] + scale * palm * side for scale in (0., .3, .6)]
+    stretched = (pixels / dimensions).astype(np.float32)
+    points = stretched if thumb_evidence == "image" else tucked
+    world = synthetic_world(stretched) if thumb_evidence == "world" else None
+
+    _, _, allowed = resolve(tucked, raw="peace")
+    assert allowed["pose_validation"]["valid"]
+    _, _, rejected = resolve(points, raw="peace", world=world)
+    assert rejected["hand_shape"]["peace_thumb_stretched"]
+    assert not rejected["pose_validation"]["valid"]
+    assert not rejected["pose_validation"]["peace_pair_recovery"]
+
+
 @pytest.mark.parametrize('fault', ['folded_index', 'folded_middle', 'raised_ring', 'raised_pinky', 'sideways_ring', 'sideways_pinky', 'duplicate_fingers'])
 @pytest.mark.parametrize('with_world', [False, True])
 def test_low_mass_recovery_excludes_other_finger_shapes(fault, with_world):

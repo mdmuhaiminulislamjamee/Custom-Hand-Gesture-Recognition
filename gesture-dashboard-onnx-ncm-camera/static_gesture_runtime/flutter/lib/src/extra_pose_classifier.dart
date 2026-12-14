@@ -7,7 +7,7 @@ import 'geometry_policy.dart';
 
 /// The same HaGRID landmark model used by the Python runtime.
 class ExtraPoseClassifier {
-  ExtraPoseClassifier._(this._original, this._refinement);
+  ExtraPoseClassifier._(this._original, this._refinement, this._participant);
 
   static const _asset =
       'packages/static_gesture_runtime/assets/models/gesture_extra_poses.json';
@@ -35,6 +35,7 @@ class ExtraPoseClassifier {
   ];
   final _PoseHead _original;
   final _PoseHead? _refinement;
+  final _PoseHead? _participant;
 
   static Future<ExtraPoseClassifier> load() async =>
       decode(await rootBundle.loadString(_asset));
@@ -42,8 +43,10 @@ class ExtraPoseClassifier {
   static ExtraPoseClassifier decode(String source) {
     final data = jsonDecode(source) as Map<String, dynamic>;
     final refined = data['seek_and_brightness_down'] as Map<String, dynamic>?;
+    final participant = data['participant_refinement'] as Map<String, dynamic>?;
     return ExtraPoseClassifier._(_PoseHead.decode(data, _poses),
-        refined == null ? null : _PoseHead.decode(refined, _refinedPoses));
+        refined == null ? null : _PoseHead.decode(refined, _refinedPoses),
+        participant == null ? null : _PoseHead.decode(participant, _refinedPoses));
   }
 
   StaticGeometryDecision? match(List<List<double>> landmarks, double width,
@@ -62,7 +65,8 @@ class ExtraPoseClassifier {
       if (imageMatch != null) return imageMatch;
     }
     if (world == null || _distance(world[9], world[0]) < 1e-6) {
-      return imageRefined;
+      return imageRefined ??
+          (allowOtherPoses ? _matchParticipant(imageFeatures, pixels, null) : null);
     }
     final worldFeatures = _features(world);
     final worldRefined = _matchRefined(worldFeatures, pixels, world);
@@ -73,9 +77,20 @@ class ExtraPoseClassifier {
       return worldRefined;
     }
     if (imageRefined != null) return imageRefined;
-    return allowOtherPoses
-        ? _matchOriginal(worldFeatures, pixels, world)
-        : null;
+    if (!allowOtherPoses) return null;
+    return _matchOriginal(worldFeatures, pixels, world) ??
+        _matchParticipant(imageFeatures, pixels, null) ??
+        _matchParticipant(worldFeatures, pixels, world, imageFeatures);
+  }
+
+  StaticGeometryDecision? _matchParticipant(List<double> features,
+      List<List<double>> pixels, List<List<double>>? world,
+      [List<double>? imageFeatures]) {
+    final match = _participant?.match(
+        features, _participantCandidates(features, imageFeatures));
+    if (match == null) return null;
+    final label = _command(match.pose, pixels, world);
+    return label == null ? null : _decision(label, match);
   }
 
   StaticGeometryDecision? _matchRefined(List<double> features,
@@ -184,6 +199,23 @@ class ExtraPoseClassifier {
           features[25] >= .54,
       pair && longFinger(3),
     ];
+  }
+
+  static List<bool> _participantCandidates(
+      List<double> features, List<double>? imageFeatures) {
+    final candidates = _refinedCandidates(features);
+    bool threeLong(List<double> view) => [1, 2, 3].every(
+        (i) => view[i] >= .76 && view[5 + i] >= .33 && view[10 + i] >= .11);
+    final pinkyShort = features[4] <= .84 ||
+        (features[9] <= .76 * features[8] &&
+            features[14] <= .74 * features[13]);
+    final metricPinkyShort = features[4] <= .89 ||
+        (features[9] <= .80 * features[8] &&
+            features[14] <= .74 * features[13]) ||
+        (features[9] <= .88 * features[8] && features[14] <= 0);
+    candidates[1] = (threeLong(features) && pinkyShort) ||
+        (imageFeatures != null && threeLong(imageFeatures) && metricPinkyShort);
+    return candidates;
   }
 
   String? _command(

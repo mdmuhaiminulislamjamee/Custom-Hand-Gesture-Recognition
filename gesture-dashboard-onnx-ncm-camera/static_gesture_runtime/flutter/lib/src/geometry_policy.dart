@@ -691,9 +691,15 @@ abstract final class StaticGeometryPolicy {
         _number(peaceImage, 'tip_separation_ratio') >= .04 &&
         math.min(exts[3], exts[4]) <= .65 &&
         math.max(exts[3], exts[4]) <= .85;
-    final peaceGeometry = peaceWorld != null
+    final peacePairGeometry = peaceWorld != null
         ? _flag(peaceWorld, 'valid')
         : (_flag(peaceImage, 'valid') || peaceModel);
+    final peaceThumbStretched = peacePairGeometry &&
+        (_peaceThumbStretched(<List<double>>[
+              for (final point in p) <double>[point[0] * width, point[1] * height],
+            ]) ||
+            (w != null && _peaceThumbStretched(w)));
+    final peaceGeometry = peacePairGeometry && !peaceThumbStretched;
     final peacePair = _flag(peaceImage, 'strong_geometry') && peaceGeometry;
     final peaceLow = peacePair &&
         (exts[3] <= .55 || _number(peaceImage, 'ring_reach_ratio') <= .45) &&
@@ -1041,7 +1047,9 @@ abstract final class StaticGeometryPolicy {
     final valid = validators[raw] ?? true;
     final reason = valid
         ? 'pose geometry accepted'
-        : raw == 'fist' && requireDepth && depth == null
+        : raw == 'peace' && peaceThumbStretched
+            ? 'peace requires a relaxed or folded thumb'
+            : raw == 'fist' && requireDepth && depth == null
             ? 'fist depth landmarks unavailable'
             : raw == 'fist' && !depthAllowed
                 ? 'fist fingers face away from camera'
@@ -1066,6 +1074,7 @@ abstract final class StaticGeometryPolicy {
       'screen_thumb_down_lead_ratio': screenThumbDownLead,
       'fist_geometry_supported': fistGeometry,
       'peace_geometry_supported': peaceGeometry,
+      'peace_thumb_stretched': peaceThumbStretched,
       'peace_pair_recovery': peacePair,
       'peace_low_mass_pair_recovery': peaceLow,
       'stop_inverted_geometry_supported': stopGeometry,
@@ -1502,6 +1511,21 @@ abstract final class StaticGeometryPolicy {
       'ring_reach_ratio': ringReach,
       'pinky_reach_ratio': pinkyReach,
     };
+  }
+
+  static bool _peaceThumbStretched(List<List<double>> p) {
+    final palm = math.max(distance(p[9], p[0]), epsilon);
+    final thumbSide = subtract(p[5], p[17]);
+    final sideLength = norm(thumbSide);
+    if (sideLength < epsilon) return false;
+    final outward = dot(subtract(p[4], p[5]), thumbSide) / sideLength;
+    final thumbReach = distance(p[4], p[2]);
+    final thumbPath = distance(p[2], p[3]) + distance(p[3], p[4]);
+    final foldedGap = math.min(distance(p[4], p[16]), distance(p[4], p[20]));
+    return outward >= .25 * palm &&
+        foldedGap >= .55 * palm &&
+        thumbReach >= .30 * palm &&
+        thumbReach >= .90 * thumbPath;
   }
 
   static Map<String, Object?> _fist(List<List<double>> p) {
